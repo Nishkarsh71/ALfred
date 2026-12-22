@@ -23,20 +23,53 @@ from PyQt6.QtCore import (
     QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
-    QFontDatabase, QKeySequence, QLinearGradient, QPainter, QPainterPath,
+    QAction, QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
+    QFontDatabase, QIcon, QKeySequence, QLinearGradient, QPainter, QPainterPath,
     QPen, QPixmap, QRadialGradient, QShortcut,
 )
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
+    QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QStackedWidget, QSystemTrayIcon, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
 )
 
 try:
     from core.avatar import HoloAvatar
 except Exception:      # pragma: no cover — HUD must never die over cosmetics
     HoloAvatar = None
+
+from ui_theme import (
+    ASSETS_DIR, Theme, chamfer_path, draw_angular_panel, draw_corner_web,
+    draw_indian_mandala_arc, heading_font, load_bundled_fonts,
+    mono_font as _theme_mono_font, qcol as _theme_qcol,
+    ui_font as _theme_ui_font,
+)
+from ui_widgets import (
+    AngularCard, FooterBanner, HeaderBanner, SectionHeader,
+    SidebarHeroWidget, StartupSplash, draw_vector_icon,
+)
+try:
+    from ui_intelligence import FeedbackBar, IntelligenceOverlay
+except Exception:
+    FeedbackBar = None
+    IntelligenceOverlay = None
+try:
+    from ui_windows_skills import WindowsSkillsOverlay
+except Exception:
+    WindowsSkillsOverlay = None
+try:
+    from ui_wake_settings import LaunchWakeOverlay
+except Exception:
+    LaunchWakeOverlay = None
+try:
+    from core.custom_wake import CustomWakeEngine
+except Exception:
+    CustomWakeEngine = None
+try:
+    from core.desktop_lifecycle import load_launch_wake_config, save_launch_wake_config
+except Exception:
+    load_launch_wake_config = None
+    save_launch_wake_config = None
 
 
 def _base_dir() -> Path:
@@ -57,47 +90,58 @@ def _read_full_config() -> dict:
         return {}
 
 
-# Single source of truth for creator attribution displayed in the title and header.
-APP_CREATOR  = "Sajal Srivastava"
-APP_PROTOCOL = "JARVIS"
+# Single source of truth for owner attribution displayed in the title and header.
+APP_OWNER    = "DIMISI TECHNOLOGIES PVT LTD"
+APP_PROTOCOL = "JERRY"
 
-_DEFAULT_W, _DEFAULT_H = 980, 700
-_MIN_W,     _MIN_H     = 820, 580
-_LEFT_W  = 148
-_RIGHT_W = 340
+_DEFAULT_W, _DEFAULT_H = 1280, 760
+_MIN_W,     _MIN_H     = 920, 600
+_LEFT_W  = 212
+_RIGHT_W = 332
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
+_UI_FONT_NAME   = "Segoe UI" if _OS == "Windows" else ("SF Pro Text" if _OS == "Darwin" else "Inter")
+_MONO_FONT_NAME = "Consolas" if _OS == "Windows" else ("Menlo" if _OS == "Darwin" else "DejaVu Sans Mono")
+
+
+def _ui_font(size: int, bold: bool = False) -> QFont:
+    return _theme_ui_font(size, bold=bold)
+
+
+def _mono_font(size: int, bold: bool = False) -> QFont:
+    return _theme_mono_font(size, bold=bold)
+
 
 class C:
-    BG        = "#00060a"
-    PANEL     = "#010d14"
-    PANEL2    = "#010f18"
-    BORDER    = "#0d3347"
-    BORDER_B  = "#1a5c7a"
-    BORDER_A  = "#0f4060"
-    PRI       = "#00d4ff"
-    PRI_DIM   = "#007a99"
-    PRI_GHO   = "#001f2e"
-    ACC       = "#ff6b00"
-    ACC2      = "#ffcc00"
-    GREEN     = "#00ff88"
-    GREEN_D   = "#00aa55"
-    RED       = "#ff3355"
-    MUTED_C   = "#ff3366"
-    TEXT      = "#8ffcff"
-    TEXT_DIM  = "#3a8a9a"
-    TEXT_MED  = "#5ab8cc"
-    WHITE     = "#d8f8ff"
-    DARK      = "#000d14"
-    BAR_BG    = "#011520"
+    BG        = Theme.NAVY_DEEP      # #030B1B
+    PANEL     = Theme.PANEL_GLASS    # #071124
+    PANEL2    = Theme.PANEL_INNER    # #0A172F
+    BORDER    = Theme.CRIMSON_DARK   # #5C0614
+    BORDER_B  = Theme.CRIMSON        # #E50924
+    BORDER_A  = Theme.CRIMSON_MUTE   # #8B0D20
+    PRI       = Theme.CYAN           # #00D9FF
+    PRI_DIM   = Theme.CYAN_DIM       # #007FA3
+    PRI_GHO   = Theme.CYAN_GHOST     # #052338
+    ACC       = Theme.SAFFRON        # #FF8C00
+    ACC2      = Theme.GOLD           # #FFB547
+    GREEN     = Theme.GREEN          # #00F5A0
+    GREEN_D   = Theme.GREEN_DIM      # #00A36C
+    RED       = Theme.ELECTRIC_RED   # #FF3040
+    MUTED_C   = Theme.ELECTRIC_RED   # #FF3040
+    PURPLE    = Theme.PURPLE         # #A855F7
+    TEXT      = Theme.TEXT_PRIMARY   # #F2F5FF
+    TEXT_DIM  = Theme.TEXT_DIM       # #6E82A3
+    TEXT_MED  = Theme.TEXT_MED       # #B8C7E0
+    WHITE     = Theme.TEXT_PRIMARY   # #F2F5FF
+    DARK      = Theme.OBSIDIAN       # #02050D
+    BAR_BG    = Theme.BAR_BG         # #06142A
 
 
 # Keys tied to the accent colour — status colours (ACC, GREEN, RED…) stay fixed
 _HUE_LINKED = (
-    "BG", "PANEL", "PANEL2", "BORDER", "BORDER_B", "BORDER_A",
     "PRI", "PRI_DIM", "PRI_GHO", "TEXT", "TEXT_DIM", "TEXT_MED",
-    "WHITE", "DARK", "BAR_BG",
+    "WHITE", "BAR_BG",
 )
 _PALETTE_DEFAULTS: dict[str, str] = {k: getattr(C, k) for k in _HUE_LINKED}
 
@@ -379,7 +423,7 @@ class _SysMetrics:
 _metrics = _SysMetrics()
 
 class HudCanvas(QWidget):
-    def __init__(self, face_path: str, assistant_name: str = "J.A.R.V.I.S", parent=None):
+    def __init__(self, face_path: str, assistant_name: str = "Jerry", parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setMinimumSize(300, 300)
@@ -403,11 +447,25 @@ class HudCanvas(QWidget):
         # settings toggle; the avatar object is kept either way so switching
         # back is instant and costs no reload.
         try:
-            from memory.config_manager import get_hud_style
+            from memory.config_manager import get_hud_style, get_reduced_effects
             self.hud_style = get_hud_style()
+            self._reduced_effects = get_reduced_effects()
         except Exception:
             self.hud_style = "face"
+            self._reduced_effects = False
+        if self._avatar is not None:
+            self._avatar.reduced_effects = self._reduced_effects
         self._core_phase = 0.0
+
+        # Layered Indian twilight cityscape backdrop
+        self._bg_raw: QPixmap | None = None
+        _bg_path = ASSETS_DIR / "center_bg_sky.png"
+        if _bg_path.is_file():
+            _pm = QPixmap(str(_bg_path))
+            if not _pm.isNull():
+                self._bg_raw = _pm
+        self._bg_cache: QPixmap | None = None
+        self._bg_cache_key = None
 
         self._tick       = 0
         self._scale      = 1.0
@@ -447,8 +505,7 @@ class HudCanvas(QWidget):
     def glance(self, dx: float, dy: float, hold: float = 1.1) -> None:
         """Ask the avatar to look somewhere for a moment (see HoloAvatar.glance)."""
         try:
-            if self._avatar is not None:
-                self._avatar.glance(dx, dy, hold)
+            self._win.hud.glance(dx, dy, hold)
         except Exception:
             pass
 
@@ -520,16 +577,39 @@ class HudCanvas(QWidget):
         if lv > self._live_amp:
             self._live_amp = lv
 
+    def set_reduced_effects(self, enabled: bool) -> None:
+        self._reduced_effects = bool(enabled)
+        if self._avatar is not None:
+            self._avatar.reduced_effects = self._reduced_effects
+        self.update()
+
+    def _get_bg_pixmap(self, W: int, H: int) -> QPixmap | None:
+        if self._bg_raw is None:
+            return None
+        # Add horizontal margin for subtle head-tracking parallax drift
+        pad_x = 0 if self._reduced_effects else 28
+        key = (W, H, pad_x)
+        if self._bg_cache is None or self._bg_cache_key != key:
+            tw, th = max(1, W + pad_x * 2), max(1, H)
+            scaled = self._bg_raw.scaled(
+                tw, th,
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            sx = max(0, (scaled.width() - tw) // 2)
+            sy = max(0, scaled.height() - th)
+            self._bg_cache = scaled.copy(sx, sy, tw, th)
+            self._bg_cache_key = key
+        return self._bg_cache
+
     def _make_grid(self, W: int, H: int) -> QPixmap:
-        """Pre-render the static grid-dot background into a transparent pixmap so
-        paintEvent can blit it once per frame instead of running a nested
-        drawPoint() loop across the whole widget every 16 ms."""
         pm = QPixmap(max(1, W), max(1, H))
         pm.fill(Qt.GlobalColor.transparent)
         gp = QPainter(pm)
-        gp.setPen(QPen(qcol(C.PRI_GHO), 1))
-        for x in range(0, W, 48):
-            for y in range(0, H, 48):
+        # Subtle deep-space vignette dot matrix
+        gp.setPen(QPen(qcol(C.PRI, 18), 1))
+        for x in range(16, W, 56):
+            for y in range(16, H, 56):
                 gp.drawPoint(x, y)
         gp.end()
         return pm
@@ -578,7 +658,7 @@ class HudCanvas(QWidget):
         dt = now - self._step_t
         self._step_t = now
         # Integrated, not derived from absolute time: multiplying wall-clock by
-        # a rate that changes with state jumps the rings the instant JARVIS
+        # a rate that changes with state jumps the rings the instant JERRY
         # starts talking. Same lesson the head's sway taught.
         self._core_phase += min(0.10, max(0.0, dt))
 
@@ -800,7 +880,7 @@ class HudCanvas(QWidget):
         p.drawEllipse(QRectF(cx - inner, cy - inner, inner * 2, inner * 2))
 
         # 9. The name, sized from the string rather than from the radius alone:
-        #    "J.A.R.V.I.S" and a name someone renamed to "MAX" are very
+        #    "Jerry" and a name someone renamed to "MAX" are very
         #    different widths, and a fixed fraction of r spills one of them past
         #    the ring it is supposed to sit inside.
         name = self._assistant_name or ""
@@ -817,36 +897,61 @@ class HudCanvas(QWidget):
 
     def paintEvent(self, _):
         p = QPainter(self)
-        if not p.isActive():      # device not ready (e.g. 0-size during layout) — skip cleanly
+        if not p.isActive():
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), qcol(C.BG))
-
         W, H = self.width(), self.height()
-        cx, cy = W / 2, H / 2
-        fw = min(W, H)
+        cx, cy = W / 2.0, H / 2.0
 
-        # grid dots — blitted from a cached layer; rebuilt only when the size
-        # or the theme's ghost colour changes (so live re-theming still works).
-        _gkey = (W, H, C.PRI_GHO)
-        if self._grid_cache is None or self._grid_key != _gkey:
-            self._grid_cache = self._make_grid(W, H)
-            self._grid_key   = _gkey
-        p.drawPixmap(0, 0, self._grid_cache)
+        # 1. Deep midnight navy base + twilight Indian cityscape parallax backdrop
+        p.fillRect(self.rect(), qcol(Theme.NAVY_DEEP))
+        bg_pm = self._get_bg_pixmap(W, H)
+        if bg_pm is not None:
+            yaw_off = 0.0
+            if self._avatar is not None and not self._reduced_effects:
+                yaw_off = -self._avatar._yaw * 18.0
+            pad_x = (bg_pm.width() - W) / 2.0
+            src_x = max(0, min(bg_pm.width() - W, int(pad_x + yaw_off)))
+            p.drawPixmap(0, 0, bg_pm, src_x, 0, W, H)
+        else:
+            _gkey = (W, H, C.PRI_GHO)
+            if self._grid_cache is None or self._grid_key != _gkey:
+                self._grid_cache = self._make_grid(W, H)
+                self._grid_key = _gkey
+            p.drawPixmap(0, 0, self._grid_cache)
 
-        # ── holographic head ────────────────────────────────────────────────
-        # Sized to the band between the top of the canvas and the status line,
-        # capped by width, so it fills the HUD at any window size — including
-        # fullscreen — without ever colliding with the status text below.
-        _sy_status = cy + fw * 0.40
+        # Keep center deep dark midnight navy so holographic cyan avatar & HUD pop
+        vig = QRadialGradient(cx, H * 0.42, max(W, H) * 0.56)
+        vig.setColorAt(0.00, qcol("#030B1B", 168))
+        vig.setColorAt(0.50, qcol("#030B1B", 98))
+        vig.setColorAt(1.00, qcol("#02050D", 145))
+        p.fillRect(self.rect(), vig)
+
+        # Delicate corner spiderweb overlays
+        if not self._reduced_effects:
+            web_col = qcol("#A5B8D8", 30)
+            w_rad = min(W, H) * 0.24
+            draw_corner_web(p, QPointF(0, 0), w_rad, 4, 82, web_col, spokes=6, rings=5)
+            draw_corner_web(p, QPointF(W, 0), w_rad, 94, 82, web_col, spokes=6, rings=5)
+
+        # Subtle HUD scanline texture (very gentle, never distracting)
+        if not self._reduced_effects:
+            p.setPen(QPen(qcol(C.PRI, 6), 1))
+            for y_line in range(0, H, 6):
+                p.drawLine(0, y_line, W, y_line)
+
+        # 2. Central AI avatar (occupies ~75–80% of panel height with clean crown margin)
+        _status_area_h = max(92.0, H * 0.145)
+        _sy_status = H - _status_area_h
         if self._avatar is not None and self.hud_style == "face":
-            _band_t = 12.0
-            _band_h = max(60.0, _sy_status - 12.0 - _band_t)
-            _r_head = min(fw * 0.355, _band_h / (self._avatar.SPAN + 0.08))
-            _head_cy = _band_t + (_band_h - self._avatar.SPAN * _r_head) / 2.0 + _r_head
+            _band_t = max(24.0, H * 0.044)
+            _band_h = max(80.0, _sy_status - _band_t - 6.0)
+            _r_head = min(W * 0.235, _band_h * 0.340)
+            _head_cy = _band_t + _band_h * 0.475
 
             if self.muted:
-                _main = _acc = qcol(C.MUTED_C)
+                _main = qcol("#8F4054")
+                _acc = qcol(C.MUTED_C)
             else:
                 _main = qcol(C.PRI)
                 if self.speaking:
@@ -854,85 +959,175 @@ class HudCanvas(QWidget):
                 elif self.state in ("THINKING", "PROCESSING"):
                     _acc = qcol(C.ACC2)
                 elif self.state == "LISTENING":
-                    _acc = qcol(C.GREEN)
+                    _acc = qcol(C.PRI)
                 else:
                     _acc = qcol(C.PRI)
-            self._avatar.paint(p, cx, _head_cy, _r_head, _main, _acc, qcol(C.BG))
-
-        # reactor core — the other centrepiece, and the fallback if the head
-        # could not be built. There is no third path: the old face.png branch
-        # was unreachable (no such file ships) and the bare orb it fell through
-        # to is what this replaces.
+            self._avatar.paint(p, cx, _head_cy, _r_head, _main, _acc, qcol(Theme.NAVY_DEEP))
         else:
             _band_t = 12.0
-            _band_h = max(60.0, _sy_status - 12.0 - _band_t)
-            _r = min(W * 0.46, _band_h / 2.0)
+            _band_h = max(80.0, _sy_status - 12.0 - _band_t)
+            _r = min(W * 0.44, _band_h / 2.0)
             self._paint_core(p, cx, _band_t + _band_h / 2.0, _r, W, _band_h)
 
-        # status text
-        sy = _sy_status
+        # 3. Glowing pill-shaped status indicator directly under the avatar
+        sy = _sy_status + 6.0
+        st_upper = str(self.state or "ONLINE").upper()
         if self.muted:
-            txt, col = "⊘  MUTED",     qcol(C.MUTED_C)
+            txt, col, mic_on = "MUTED", qcol(Theme.ELECTRIC_RED), False
+            dot_fill = True
         elif self.speaking:
-            txt, col = "●  SPEAKING",  qcol(C.ACC)
-        elif self.state == "THINKING":
-            sym = "◈" if self._blink else "◇"
-            txt, col = f"{sym}  THINKING",   qcol(C.ACC2)
-        elif self.state == "PROCESSING":
-            sym = "▷" if self._blink else "▶"
-            txt, col = f"{sym}  PROCESSING", qcol(C.ACC2)
-        elif self.state == "LISTENING":
-            sym = "●" if self._blink else "○"
-            txt, col = f"{sym}  LISTENING",  qcol(C.GREEN)
+            txt, col, mic_on = "SPEAKING", qcol(Theme.SAFFRON), True
+            dot_fill = True
+        elif st_upper in ("THINKING", "PROCESSING"):
+            txt, col, mic_on = st_upper, qcol(Theme.GOLD), False
+            dot_fill = self._blink
+        elif st_upper == "LISTENING":
+            txt, col, mic_on = "LISTENING", qcol(Theme.CYAN), True
+            dot_fill = self._blink
+        elif st_upper == "OFFLINE":
+            txt, col, mic_on = "OFFLINE", qcol(Theme.TEXT_DIM), False
+            dot_fill = False
         else:
-            sym = "●" if self._blink else "○"
-            txt, col = f"{sym}  {self.state}", qcol(C.PRI)
+            txt, col, mic_on = "ONLINE" if st_upper == "INITIALISING" else st_upper, qcol(Theme.GREEN), False
+            dot_fill = self._blink
 
-        p.setPen(QPen(col, 1))
-        p.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
-        p.drawText(QRectF(0, sy, W, 26), Qt.AlignmentFlag.AlignCenter, txt)
+        _sf = heading_font(10, bold=True, letter_spacing=2.4)
+        p.setFont(_sf)
+        _tw = p.fontMetrics().horizontalAdvance(txt)
+        _pill_w = max(168.0, _tw + 62.0)
+        _pill_h = 31.0
+        _pill_r = QRectF(cx - _pill_w / 2.0, sy, _pill_w, _pill_h)
 
-        # waveform — reacts to the real audio level (mic while listening,
-        # JARVIS's own voice while speaking). Falls back to a gentle idle
-        # ripple when there's no sound. _amp_disp is the smoothed 0–1 level.
-        wy = sy + 30
-        N, bw = 36, 8
-        wx0 = (W - N * bw) / 2
+        # Soft outer glow around pill
+        if not self._reduced_effects:
+            pg = QRadialGradient(cx, sy + _pill_h / 2.0, _pill_w * 0.65)
+            pg.setColorAt(0.0, qcol(col.name(), 68))
+            pg.setColorAt(1.0, qcol(col.name(), 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(pg))
+            p.drawEllipse(QPointF(cx, sy + _pill_h / 2.0), _pill_w * 0.65, _pill_h * 1.15)
+
+        _pill_bg = QLinearGradient(_pill_r.left(), _pill_r.top(), _pill_r.left(), _pill_r.bottom())
+        _pill_bg.setColorAt(0.0, qcol(col.name(), 48))
+        _pill_bg.setColorAt(1.0, qcol(Theme.OBSIDIAN, 222))
+        p.setBrush(QBrush(_pill_bg))
+        p.setPen(QPen(qcol(col.name(), 220), 1.45))
+        p.drawRoundedRect(_pill_r, _pill_h / 2.0, _pill_h / 2.0)
+
+        # Mini mic / status icon inside pill left side
+        _ix = _pill_r.left() + 21.0
+        _iy = _pill_r.center().y()
+        if mic_on:
+            p.setPen(QPen(col, 1.4))
+            p.setBrush(QBrush(qcol(col.name(), 190)))
+            p.drawRoundedRect(QRectF(_ix - 3.2, _iy - 6.8, 6.4, 9.2), 3.0, 3.0)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(_ix - 5.8, _iy - 3.8, 11.6, 8.8), 180 * 16, 180 * 16)
+            p.drawLine(QPointF(_ix, _iy + 5.0), QPointF(_ix, _iy + 7.5))
+        elif dot_fill:
+            p.setBrush(QBrush(qcol(col.name(), 70)))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QPointF(_ix, _iy), 7.0, 7.0)
+            p.setBrush(QBrush(col))
+            p.drawEllipse(QPointF(_ix, _iy), 3.6, 3.6)
+        else:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(col, 1.4))
+            p.drawEllipse(QPointF(_ix, _iy), 3.8, 3.8)
+
+        p.setPen(QPen(qcol(Theme.TEXT_PRIMARY) if self.speaking else col, 1))
+        p.drawText(QRectF(_pill_r.left() + 30.0, sy, _pill_w - 40.0, _pill_h),
+                   Qt.AlignmentFlag.AlignCenter, txt)
+
+        # 4. Dynamic golden-orange rounded-pill frequency waveform directly below pill
+        wy = sy + _pill_h + 23.0
+        N = 45 if W >= 560 else 33
+        bw = 4.6
+        gap = 3.8
+        total_w = N * bw + (N - 1) * gap
+        wx0 = (W - total_w) / 2.0
         amp = self._amp_disp
         mid = (N - 1) / 2.0
-        for i in range(N):
-            if self.muted:
-                hgt, cl = 2, qcol(C.MUTED_C)
-            else:
-                env     = (1.0 - abs(i - mid) / mid) ** 0.7      # center-weighted hump
-                shimmer = 0.55 + 0.45 * math.sin(self._tick * 0.18 + i * 0.7)
-                idle    = 3.0 + 2.0 * math.sin(self._tick * 0.09 + i * 0.6)
-                hgt     = int(max(2, min(24, idle + amp * 22.0 * env * shimmer)))
-                if amp > 0.05:
-                    cl = qcol(C.PRI) if hgt > 12 else qcol(C.PRI_DIM)
-                else:
-                    cl = qcol(C.BORDER_B)
-            p.fillRect(QRectF(wx0 + i * bw, wy + 20 - hgt, bw - 1, hgt), cl)
+        max_bar = 30.0
 
-        p.end()   # end deterministically so the backing store never flushes an active painter
+        p.setPen(Qt.PenStyle.NoPen)
+        for i in range(N):
+            dist = abs(i - mid) / max(1.0, mid)
+            env = max(0.08, (1.0 - dist) ** 1.05)
+            if self.muted:
+                hgt = 3.6
+                cl = qcol(Theme.ELECTRIC_RED, 110)
+            else:
+                shimmer = 0.48 + 0.52 * abs(math.sin(self._tick * 0.16 + i * 0.58))
+                wave_idle = 3.5 + (14.0 if self.speaking else 6.0) * env * shimmer
+                hgt = max(3.6, min(max_bar, wave_idle + amp * 26.0 * env * shimmer))
+                if self.speaking:
+                    # Golden-orange reactive waveform matching reference
+                    cl = qcol(Theme.GOLD if dist < 0.35 else Theme.SAFFRON,
+                              int(155 + 100 * min(1.0, hgt / max_bar)))
+                elif st_upper == "LISTENING":
+                    cl = qcol(Theme.CYAN if amp > 0.04 else Theme.ROYAL_BLUE,
+                              int(135 + 115 * min(1.0, hgt / max_bar)))
+                elif st_upper in ("THINKING", "PROCESSING"):
+                    cl = qcol(Theme.GOLD if i % 2 == 0 else Theme.CYAN,
+                              int(135 + 110 * env))
+                else:
+                    cl = qcol(Theme.SAFFRON if dist < 0.45 else Theme.CYAN_DIM,
+                              int(120 + 100 * env))
+            p.setBrush(QBrush(cl))
+            by = wy - hgt / 2.0
+            p.drawRoundedRect(QRectF(wx0 + i * (bw + gap), by, bw, hgt), bw / 2.0, bw / 2.0)
+
+        p.end()
 
 class MetricBar(QWidget):
+    """Angular dark glass hardware metric card with custom vector icon and
+    smooth animated progress bar."""
 
-    def __init__(self, label: str, color: str = C.PRI, parent=None):
+    def __init__(self, label: str, color: str = C.PRI, icon_kind: str = "",
+                 warn_threshold: bool = False, parent=None):
         super().__init__(parent)
         self._label = label
         self._color = color
-        self._value = 0.0       # 0–100
-        self._text  = "--"
-        self.setFixedHeight(38)
-        self.setMinimumWidth(80)
+        self._icon_kind = icon_kind or label.lower()
+        self._warn_threshold = warn_threshold
+        self._value = 0.0        # displayed 0–100 (animated)
+        self._target = 0.0       # target 0–100
+        self._text  = "N/A"
+        self._reduced = False
+        self.setFixedHeight(48)
+        self.setMinimumWidth(110)
+
+        self._anim_tmr = QTimer(self)
+        self._anim_tmr.timeout.connect(self._ease)
+
+    def set_reduced_effects(self, enabled: bool) -> None:
+        self._reduced = bool(enabled)
+        if self._reduced:
+            self._value = self._target
+            self._anim_tmr.stop()
+        self.update()
 
     def set_value(self, pct: float, text: str):
-        v = max(0.0, min(100.0, pct))
-        if v == self._value and text == self._text:
-            return          # unchanged — skip the repaint
-        self._value = v
-        self._text  = text
+        v = max(0.0, min(100.0, float(pct)))
+        if v == self._target and text == self._text:
+            return
+        self._target = v
+        self._text = text
+        if self._reduced:
+            self._value = self._target
+            self.update()
+        elif not self._anim_tmr.isActive():
+            self._anim_tmr.start(16)
+        self.update()
+
+    def _ease(self):
+        diff = self._target - self._value
+        if abs(diff) < 0.25:
+            self._value = self._target
+            self._anim_tmr.stop()
+        else:
+            self._value += diff * 0.24
         self.update()
 
     def paintEvent(self, _):
@@ -940,41 +1135,71 @@ class MetricBar(QWidget):
         if not p.isActive():
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        W, H = self.width(), self.height()
+        W, H = float(self.width()), float(self.height())
 
-        p.setBrush(QBrush(qcol(C.PANEL2)))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRoundedRect(QRectF(1, 1, W - 2, H - 2), 4, 4)
+        # Angular dark navy container with subtle bottom rule
+        rect = QRectF(0.5, 0.5, W - 1.0, H - 1.0)
+        bg = QLinearGradient(0, 0, W, H)
+        bg.setColorAt(0.0, qcol("#09162B", 215))
+        bg.setColorAt(1.0, qcol("#040B1A", 220))
+        path = chamfer_path(rect, cut=6.0, tl=False, tr=True, br=False, bl=False)
+        p.setBrush(QBrush(bg))
+        p.setPen(QPen(qcol(Theme.CRIMSON_MUTE, 125), 0.9))
+        p.drawPath(path)
 
-        bar_h   = 4
-        bar_y   = H - bar_h - 5
-        bar_w   = W - 12
-        bar_x   = 6
-        fill_w  = int(bar_w * self._value / 100)
+        # Icon badge on left
+        icon_col = qcol(self._color)
+        icon_box = QRectF(6, (H - 30) / 2.0, 30, 30)
+        p.setBrush(QBrush(qcol(self._color, 26)))
+        p.setPen(QPen(qcol(self._color, 130), 1.0))
+        p.drawRoundedRect(icon_box, 5.0, 5.0)
+        draw_vector_icon(p, self._icon_kind, icon_box.adjusted(3, 3, -3, -3), icon_col)
 
-        p.setBrush(QBrush(qcol(C.BAR_BG)))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 2, 2)
+        # Text + progress bar area to the right of icon
+        tx = 44.0
+        tw = max(20.0, W - tx - 10.0)
+        is_na = self._text in ("N/A", "--")
 
-        if self._value > 85:
-            bar_col = qcol(C.RED)
-        elif self._value > 65:
-            bar_col = qcol(C.ACC)
+        if self._warn_threshold and self._target > 88:
+            bar_col = qcol(Theme.ELECTRIC_RED)
         else:
             bar_col = qcol(self._color)
 
-        if fill_w > 0:
-            p.setBrush(QBrush(bar_col))
-            p.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 2, 2)
+        lbl_f = heading_font(8, bold=True, letter_spacing=0.9)
+        p.setFont(lbl_f)
+        p.setPen(QPen(qcol(Theme.TEXT_PRIMARY), 1))
+        p.drawText(QRectF(tx, 7, tw * 0.56, 17),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._label)
 
-        p.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-        p.setPen(QPen(qcol(C.TEXT_DIM), 1))
-        p.drawText(QRectF(8, 5, 50, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._label)
+        p.setFont(_mono_font(9, bold=True))
+        p.setPen(QPen(bar_col if not is_na else qcol(Theme.TEXT_DIM), 1))
+        p.drawText(QRectF(tx, 7, tw, 17),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._text)
 
-        p.setFont(QFont("Courier New", 9, QFont.Weight.Bold))
-        p.setPen(QPen(bar_col if self._text != "--" else qcol(C.TEXT_DIM), 1))
-        p.drawText(QRectF(0, 4, W - 6, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._text)
+        # Progress bar track
+        bar_h = 5.5
+        bar_y = H - bar_h - 10.0
+        p.setBrush(QBrush(qcol("#11213B", 230)))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(QRectF(tx, bar_y, tw, bar_h), 2.75, 2.75)
 
+        fill_w = tw * (self._value / 100.0)
+        if fill_w > 1.0 and not is_na:
+            if not self._reduced:
+                glow = QColor(bar_col)
+                glow.setAlpha(65)
+                p.setBrush(QBrush(glow))
+                p.drawRoundedRect(QRectF(tx - 1, bar_y - 1.5, fill_w + 2, bar_h + 3), 4.0, 4.0)
+            grad = QLinearGradient(tx, 0, tx + fill_w, 0)
+            c_dim = QColor(bar_col); c_dim.setAlpha(180)
+            grad.setColorAt(0.0, c_dim)
+            grad.setColorAt(1.0, bar_col)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(QRectF(tx, bar_y, fill_w, bar_h), 2.75, 2.75)
+
+        # Subtle crimson separator at bottom edge
+        p.setPen(QPen(qcol(Theme.CRIMSON, 100), 1.0))
+        p.drawLine(QPointF(8, H - 1.0), QPointF(W - 8, H - 1.0))
         p.end()
 
 class LogWidget(QTextEdit):
@@ -983,29 +1208,36 @@ class LogWidget(QTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setReadOnly(True)
-        # Cap scrollback so an hours-long session can't grow the document
-        # without bound — keeps memory flat and every insert cheap. Oldest
-        # lines drop off the top automatically.
         self.document().setMaximumBlockCount(600)
-        self.setFont(QFont("Courier New", 9))
+        self.setFont(_ui_font(10))
+        self.viewport().setAutoFillBackground(False)
         self.setStyleSheet(f"""
             QTextEdit {{
-                background: {C.PANEL};
-                color: {C.TEXT};
-                border: 1px solid {C.BORDER};
-                border-radius: 4px;
-                padding: 6px;
-                selection-background-color: {C.PRI_GHO};
+                background: transparent;
+                color: {Theme.TEXT_PRIMARY};
+                border: none;
+                padding: 4px 6px 4px 4px;
+                selection-background-color: {Theme.CYAN_GHOST};
             }}
             QScrollBar:vertical {{
-                background: {C.BG};
-                width: 8px;
+                background: transparent;
+                width: 6px;
+                margin: 2px 0 2px 0;
                 border: none;
             }}
             QScrollBar::handle:vertical {{
-                background: {C.BORDER_B};
-                border-radius: 4px;
-                min-height: 20px;
+                background: {Theme.CRIMSON_MUTE};
+                border-radius: 3px;
+                min-height: 24px;
+            }}
+            QScrollBar::handle:vertical:hover {{
+                background: {Theme.ELECTRIC_RED};
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+                height: 0px;
+            }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+                background: transparent;
             }}
         """)
         self._queue: list[str] = []
@@ -1013,7 +1245,7 @@ class LogWidget(QTextEdit):
         self._text    = ""
         self._pos     = 0
         self._tag     = "sys"
-        self._ai_name_lc = "jarvis"   # updated when assistant name changes
+        self._ai_name_lc = "jerry"
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
         self._sig.connect(self._enqueue)
@@ -1035,30 +1267,43 @@ class LogWidget(QTextEdit):
         self._pos    = 0
         tl = self._text.lower()
         _ai_pfx = f"{self._ai_name_lc}:"
-        if   tl.startswith("you:"):                              self._tag = "you"
-        elif tl.startswith(_ai_pfx) or tl.startswith("jarvis:"): self._tag = "ai"
-        elif tl.startswith("file:"):                             self._tag = "file"
-        elif "err" in tl:                                        self._tag = "err"
-        else:                                                    self._tag = "sys"
-        self._tmr.start(6)
+        if tl.startswith("you:"):
+            self._tag = "you"
+        elif tl.startswith(_ai_pfx) or tl.startswith("jerry:"):
+            self._tag = "ai"
+        elif tl.startswith(("file:", "ok:", "success:")):
+            self._tag = "ok"
+        elif tl.startswith(("warn:", "warning:")):
+            self._tag = "warn"
+        elif tl.startswith(("err:", "error:")) or "error" in tl:
+            self._tag = "err"
+        else:
+            self._tag = "sys"
+
+        # Insert compact muted timestamp prefix once per message
+        cur = self.textCursor()
+        cur.movePosition(cur.MoveOperation.End)
+        ts_fmt = cur.charFormat()
+        ts_fmt.setForeground(QBrush(qcol(Theme.TEXT_DIM, 185)))
+        ts_fmt.setFont(_mono_font(7))
+        cur.insertText(f"[{time.strftime('%H:%M')}] ", ts_fmt)
+        self.setTextCursor(cur)
+        self._tmr.start(5)
 
     def _step(self):
         if self._pos < len(self._text):
             ch  = self._text[self._pos]
             cur = self.textCursor()
             fmt = cur.charFormat()
+            fmt.setFont(_ui_font(10))
             col = {
-                "you":  qcol(C.WHITE),
-                "ai":   qcol(C.PRI),
-                "err":  qcol(C.RED),
-                "file": qcol(C.GREEN),
-                # SYS lines are the bulk of the log. Amber fought the cyan HUD
-                # and, being a fixed status colour rather than a hue-linked one,
-                # stayed amber even after the accent picker retinted everything
-                # else. TEXT_MED follows the theme and drops the contrast to a
-                # level you can read past.
-                "sys":  qcol(C.TEXT_MED),
-            }.get(self._tag, qcol(C.TEXT))
+                "you":  qcol(Theme.TEXT_PRIMARY),
+                "ai":   qcol(Theme.CYAN),
+                "ok":   qcol(Theme.GREEN),
+                "warn": qcol(Theme.AMBER),
+                "err":  qcol(Theme.ERROR_RED),
+                "sys":  qcol(Theme.ELECTRIC_RED),
+            }.get(self._tag, qcol(Theme.TEXT_PRIMARY))
             fmt.setForeground(QBrush(col))
             cur.movePosition(cur.MoveOperation.End)
             cur.insertText(ch, fmt)
@@ -1072,7 +1317,7 @@ class LogWidget(QTextEdit):
             cur.insertText("\n")
             self.setTextCursor(cur)
             self.ensureCursorVisible()
-            QTimer.singleShot(20, self._next)
+            QTimer.singleShot(16, self._next)
 
 _FILE_ICONS = {
     "image":   ("🖼", "#00d4ff"), "video":   ("🎬", "#ff6b00"),
@@ -1114,14 +1359,17 @@ class FileDropZone(QWidget):
         super().__init__(parent)
         self.setAcceptDrops(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(100)
+        self.setFixedHeight(126)
         self._current_file: str | None = None
         self._hovering  = False
         self._drag_over = False
         self._dash_offset = 0.0
+        self._upload_progress = 0.0   # 0.0..1.0 simulated quick load bar
         self._anim_tmr = QTimer(self)
         self._anim_tmr.timeout.connect(self._animate)
-        self._anim_tmr.start(40)
+        self._anim_tmr.start(35)
+        self._prog_tmr = QTimer(self)
+        self._prog_tmr.timeout.connect(self._step_progress)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -1129,14 +1377,16 @@ class FileDropZone(QWidget):
         layout.addWidget(self._canvas)
 
     def _animate(self):
-        # The marching-ants dashed border is only meaningful while the user is
-        # hovering or dragging a file over the zone. When idle, skip the repaint
-        # entirely instead of redrawing the whole zone 25×/s forever — that idle
-        # repaint held the GIL and stole time from the audio/response threads.
         if not (self._hovering or self._drag_over):
             return
-        self._dash_offset = (self._dash_offset + 0.8) % 20
+        self._dash_offset = (self._dash_offset + 0.9) % 24
         self._canvas.update()
+
+    def _step_progress(self):
+        self._upload_progress = min(1.0, self._upload_progress + 0.14)
+        self._canvas.update()
+        if self._upload_progress >= 1.0:
+            self._prog_tmr.stop()
 
     def dragEnterEvent(self, e: QDragEnterEvent):
         if e.mimeData().hasUrls():
@@ -1169,11 +1419,14 @@ class FileDropZone(QWidget):
         return self._current_file
 
     def clear_file(self):
-        self._current_file = None; self._canvas.update()
+        self._current_file = None
+        self._upload_progress = 0.0
+        self._prog_tmr.stop()
+        self._canvas.update()
 
     def _browse(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select a file for JARVIS", str(Path.home()),
+            self, "Select a file for JERRY", str(Path.home()),
             "All Files (*.*);;"
             "Images (*.jpg *.jpeg *.png *.gif *.webp *.bmp *.svg);;"
             "Documents (*.pdf *.docx *.txt *.md *.pptx);;"
@@ -1188,6 +1441,8 @@ class FileDropZone(QWidget):
 
     def _set_file(self, path: str):
         self._current_file = path
+        self._upload_progress = 0.12
+        self._prog_tmr.start(24)
         self._canvas.update()
         self.file_selected.emit(path)
 
@@ -1197,103 +1452,164 @@ class _DropCanvas(QWidget):
         super().__init__(zone)
         self._z = zone
 
+    def _draw_cloud_icon(self, p: QPainter, cx: float, cy: float, col: QColor) -> None:
+        """Glowing crimson cloud-upload vector icon."""
+        p.save()
+        glow = QRadialGradient(cx, cy, 34)
+        glow.setColorAt(0.0, qcol(col.name(), 95))
+        glow.setColorAt(1.0, qcol(col.name(), 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(glow))
+        p.drawEllipse(QPointF(cx, cy), 34, 24)
+
+        cloud = QPainterPath()
+        cloud.moveTo(cx - 17, cy + 10)
+        cloud.cubicTo(cx - 25, cy + 10, cx - 26, cy - 3, cx - 15, cy - 5)
+        cloud.cubicTo(cx - 14, cy - 17, cx + 2, cy - 20, cx + 8, cy - 10)
+        cloud.cubicTo(cx + 15, cy - 12, cx + 22, cy - 6, cx + 20, cy + 2)
+        cloud.cubicTo(cx + 25, cy + 4, cx + 23, cy + 10, cx + 16, cy + 10)
+        cloud.closeSubpath()
+
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(col, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawPath(cloud)
+
+        # Upward arrow inside cloud
+        p.drawLine(QPointF(cx, cy + 12), QPointF(cx, cy - 4))
+        p.drawLine(QPointF(cx - 6, cy + 2), QPointF(cx, cy - 4))
+        p.drawLine(QPointF(cx + 6, cy + 2), QPointF(cx, cy - 4))
+        p.restore()
+
     def paintEvent(self, _):
         p = QPainter(self)
         if not p.isActive():
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         z    = self._z
-        W, H = self.width(), self.height()
-        pad  = 6
+        W, H = float(self.width()), float(self.height())
+        pad  = 4.0
         rect = QRectF(pad, pad, W - pad * 2, H - pad * 2)
+        clip = chamfer_path(rect, cut=10.0)
 
-        bg_col = qcol("#001a24" if z._drag_over else ("#001218" if z._hovering else C.PANEL))
-        p.setBrush(QBrush(bg_col)); p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(rect, 6, 6)
+        bg = QLinearGradient(0, 0, 0, H)
+        if z._drag_over:
+            bg.setColorAt(0.0, qcol("#260816", 225))
+            bg.setColorAt(1.0, qcol("#0B0A1B", 232))
+        elif z._hovering:
+            bg.setColorAt(0.0, qcol("#140D22", 220))
+            bg.setColorAt(1.0, qcol("#060E1F", 228))
+        else:
+            bg.setColorAt(0.0, qcol("#081124", 215))
+            bg.setColorAt(1.0, qcol("#030814", 225))
+        p.setBrush(QBrush(bg))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawPath(clip)
 
-        if z._current_file:   border_col = qcol(C.GREEN, 200)
-        elif z._drag_over:    border_col = qcol(C.PRI, 230)
-        elif z._hovering:     border_col = qcol(C.BORDER_B, 200)
-        else:                 border_col = qcol(C.BORDER, 160)
+        # Subtle Indian mandala geometric side ornamentation clipped inside box
+        p.save()
+        p.setClipPath(clip)
+        orn_col = qcol(Theme.CRIMSON, 48 if not z._hovering else 75)
+        draw_indian_mandala_arc(p, rect.left() - 6, rect.center().y(), 52, -78, 156, orn_col, petals=9)
+        draw_indian_mandala_arc(p, rect.right() + 6, rect.center().y(), 52, 102, 156, orn_col, petals=9)
+        p.restore()
 
-        pen = QPen(border_col, 1.5, Qt.PenStyle.DashLine)
+        if z._current_file:
+            border_col = qcol(Theme.GREEN, 220)
+        elif z._drag_over:
+            border_col = qcol(Theme.ELECTRIC_RED, 255)
+        elif z._hovering:
+            border_col = qcol(Theme.ELECTRIC_RED, 215)
+        else:
+            border_col = qcol(Theme.CRIMSON_MUTE, 195)
+
+        pen = QPen(border_col, 1.45, Qt.PenStyle.DashLine)
+        pen.setDashPattern([6, 4])
         pen.setDashOffset(z._dash_offset)
-        p.setPen(pen); p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(rect, 6, 6)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(clip)
 
-        if z._current_file:   self._paint_file(p, W, H)
-        elif z._drag_over:    self._paint_drag_over(p, W, H)
-        else:                 self._paint_idle(p, W, H, z._hovering)
-
+        if z._current_file:
+            self._paint_file(p, W, H)
+        elif z._drag_over:
+            self._paint_drag_over(p, W, H)
+        else:
+            self._paint_idle(p, W, H, z._hovering)
         p.end()
 
     def _paint_idle(self, p, W, H, hover):
-        cx, cy = W / 2, H / 2
-        col = qcol(C.PRI_DIM if not hover else C.PRI)
-        p.setPen(QPen(col, 2)); p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawLine(QPointF(cx, cy - 14), QPointF(cx, cy + 4))
-        p.drawLine(QPointF(cx - 8, cy - 6), QPointF(cx, cy - 14))
-        p.drawLine(QPointF(cx + 8, cy - 6), QPointF(cx, cy - 14))
-        p.drawLine(QPointF(cx - 14, cy + 4), QPointF(cx + 14, cy + 4))
-        p.setFont(QFont("Courier New", 8))
-        p.setPen(QPen(qcol(C.PRI_DIM if not hover else C.TEXT), 1))
-        p.drawText(QRectF(0, cy + 8, W, 16), Qt.AlignmentFlag.AlignCenter,
-                   "Drop file here  or  Click to Browse")
-        p.setFont(QFont("Courier New", 7))
-        p.setPen(QPen(qcol("#1a4a5a"), 1))
-        p.drawText(QRectF(0, cy + 24, W, 14), Qt.AlignmentFlag.AlignCenter,
-                   "Images · Video · Audio · PDF · Docs · Code · Data")
+        cx, cy = W / 2.0, H / 2.0
+        self._draw_cloud_icon(p, cx, cy - 16, qcol(Theme.ELECTRIC_RED if hover else Theme.CRIMSON))
+        p.setFont(_ui_font(10, bold=True))
+        p.setPen(QPen(qcol(Theme.TEXT_PRIMARY), 1))
+        p.drawText(QRectF(14, cy + 12, W - 28, 20), Qt.AlignmentFlag.AlignCenter,
+                   "Drop file here or click to browse")
+        p.setFont(_ui_font(8))
+        p.setPen(QPen(qcol(Theme.TEXT_DIM), 1))
+        p.drawText(QRectF(14, cy + 32, W - 28, 16), Qt.AlignmentFlag.AlignCenter,
+                   "Images • Video • Audio • PDF • Docs • Code")
 
     def _paint_drag_over(self, p, W, H):
-        cx, cy = W / 2, H / 2
-        p.setFont(QFont("Courier New", 20))
-        p.setPen(QPen(qcol(C.PRI), 1))
-        p.drawText(QRectF(0, cy - 24, W, 32), Qt.AlignmentFlag.AlignCenter, "⬇")
-        p.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
-        p.setPen(QPen(qcol(C.PRI), 1))
-        p.drawText(QRectF(0, cy + 12, W, 16), Qt.AlignmentFlag.AlignCenter, "Release to load")
+        cx, cy = W / 2.0, H / 2.0
+        self._draw_cloud_icon(p, cx, cy - 14, qcol(Theme.ELECTRIC_RED))
+        p.setFont(_ui_font(10, bold=True))
+        p.setPen(QPen(qcol(Theme.TEXT_PRIMARY), 1))
+        p.drawText(QRectF(14, cy + 14, W - 28, 20), Qt.AlignmentFlag.AlignCenter, "Release to upload")
 
     def _paint_file(self, p, W, H):
         path = Path(self._z._current_file)
         cat  = _file_category(path)
         icon, icon_col = _FILE_ICONS.get(cat, _FILE_ICONS["unknown"])
-        size_str = _fmt_size(path.stat().st_size)
+        try:
+            size_str = _fmt_size(path.stat().st_size)
+        except Exception:
+            size_str = "--"
         ext_str  = path.suffix.upper().lstrip(".") or "FILE"
 
-        block_x, block_w = 10, 60
+        block_x, block_w = 12, 54
         p.setFont(QFont("Segoe UI Emoji", 22) if _OS == "Windows" else QFont("Arial", 22))
         p.setPen(QPen(qcol(icon_col), 1))
-        p.drawText(QRectF(block_x, 0, block_w, H), Qt.AlignmentFlag.AlignCenter, icon)
+        p.drawText(QRectF(block_x, 6, block_w, H - 22), Qt.AlignmentFlag.AlignCenter, icon)
 
-        tx = block_x + block_w + 6
+        tx = block_x + block_w + 4
         tw = W - tx - 38
 
-        p.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
-        p.setPen(QPen(qcol(C.WHITE), 1))
-        name = path.name if len(path.name) <= 34 else path.name[:31] + "..."
-        p.drawText(QRectF(tx, H * 0.18, tw, 16),
+        p.setFont(_mono_font(8, bold=True))
+        p.setPen(QPen(qcol(Theme.TEXT_PRIMARY), 1))
+        name = path.name if len(path.name) <= 28 else path.name[:25] + "..."
+        p.drawText(QRectF(tx, H * 0.22, tw, 18),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
 
-        p.setFont(QFont("Courier New", 7))
-        p.setPen(QPen(qcol(C.TEXT_DIM), 1))
-        p.drawText(QRectF(tx, H * 0.18 + 18, tw, 14),
+        p.setFont(_mono_font(7))
+        p.setPen(QPen(qcol(Theme.GREEN), 1))
+        p.drawText(QRectF(tx, H * 0.22 + 20, tw, 15),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                   f"{ext_str}  ·  {size_str}")
+                   f"{ext_str}  •  {size_str}  •  {'READY' if self._z._upload_progress >= 1.0 else 'LOADING...'}")
 
-        p.setFont(QFont("Courier New", 6))
-        p.setPen(QPen(qcol("#1e5c6a"), 1))
+        p.setFont(_ui_font(7))
+        p.setPen(QPen(qcol(Theme.TEXT_DIM), 1))
         par = str(path.parent)
-        if len(par) > 42: par = "…" + par[-41:]
-        p.drawText(QRectF(tx, H * 0.18 + 34, tw, 12),
+        if len(par) > 36:
+            par = "…" + par[-35:]
+        p.drawText(QRectF(tx, H * 0.22 + 38, tw, 14),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, par)
 
-        p.setFont(QFont("Courier New", 9, QFont.Weight.Bold))
-        p.setPen(QPen(qcol(C.RED, 180), 1))
-        p.drawText(QRectF(W - 34, 0, 28, H), Qt.AlignmentFlag.AlignCenter, "✕")
+        # Progress bar strip along bottom
+        bar_x, bar_y, bar_w, bar_h = 16, H - 16, W - 32, 4
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(qcol("#11213B", 230)))
+        p.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 2, 2)
+        p.setBrush(QBrush(qcol(Theme.GREEN)))
+        p.drawRoundedRect(QRectF(bar_x, bar_y, bar_w * self._z._upload_progress, bar_h), 2, 2)
+
+        # Remove control
+        p.setFont(_ui_font(11, bold=True))
+        p.setPen(QPen(qcol(Theme.ELECTRIC_RED, 220), 1))
+        p.drawText(QRectF(W - 34, 8, 26, H - 24), Qt.AlignmentFlag.AlignCenter, "✕")
 
     def mousePressEvent(self, e):
         z = self._z
-        if z._current_file and e.pos().x() > self.width() - 34:
+        if z._current_file and e.pos().x() > self.width() - 36:
             z.clear_file()
         else:
             z.mousePressEvent(e)
@@ -1399,7 +1715,7 @@ class SetupOverlay(QWidget):
             return w
 
         layout.addWidget(_lbl("◈  INITIALISATION REQUIRED", 13, True))
-        layout.addWidget(_lbl("Configure J.A.R.V.I.S. before first boot.", 9, color=C.PRI_DIM))
+        layout.addWidget(_lbl("Configure Jerry before first boot.", 9, color=C.PRI_DIM))
         layout.addSpacing(6)
 
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
@@ -1595,7 +1911,7 @@ class CustomizeOverlay(QWidget):
     saved = pyqtSignal(str, str, str, str)   # assistant_name, user_name, ui_color, voice
     _OW, _OH = 400, 588
 
-    def __init__(self, assistant_name="JARVIS", user_name="",
+    def __init__(self, assistant_name="Jerry", user_name="",
                  ui_color=DEFAULT_UI_COLOR, voice="", parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -1801,7 +2117,7 @@ class CustomizeOverlay(QWidget):
         self.hide()
 
     def _save(self):
-        name = self._name_input.text().strip() or "JARVIS"
+        name = self._name_input.text().strip() or "Jerry"
         user = self._user_input.text().strip()
         self.saved.emit(name, user, self._sel_color or DEFAULT_UI_COLOR, self._sel_voice)
         self.hide()
@@ -2021,11 +2337,11 @@ class ConfirmBanner(_HudOverlay):
 
 
 class AudioDeviceOverlay(_HudOverlay):
-    """Choose which microphone JARVIS listens to and which speakers it uses.
+    """Choose which microphone JERRY listens to and which speakers it uses.
 
     Both audio streams used to open with no `device=` at all, so they always
     took the OS default — which on Windows moves by itself the moment a headset
-    is plugged in. 'JARVIS can't hear me' is usually 'JARVIS is listening to the
+    is plugged in. 'JERRY can't hear me' is usually 'JERRY is listening to the
     webcam'."""
 
     picked = pyqtSignal()      # emitted after Apply, when something changed
@@ -2093,10 +2409,10 @@ class AudioDeviceOverlay(_HudOverlay):
             lay.addWidget(box)
             return box
 
-        self._in_box  = _row("MICROPHONE — what JARVIS hears you with",
+        self._in_box  = _row("MICROPHONE — what JERRY hears you with",
                              "input", get_input_device())
         lay.addSpacing(4)
-        self._out_box = _row("SPEAKERS — what JARVIS talks through",
+        self._out_box = _row("SPEAKERS — what JERRY talks through",
                              "output", get_output_device())
 
         note = QLabel("Applying reconnects the session. Your conversation is kept.")
@@ -2150,7 +2466,7 @@ class AudioDeviceOverlay(_HudOverlay):
 
 
 class MemoryOverlay(_HudOverlay):
-    """Everything JARVIS has stored about you, and when it learned it.
+    """Everything JERRY has stored about you, and when it learned it.
 
     Memory used to be a 2200-character store that deleted its oldest entries
     when full and mentioned it only on stdout. The cap is gone; this panel is
@@ -2244,7 +2560,7 @@ class MemoryOverlay(_HudOverlay):
 
         from memory.memory_manager import all_entries_for_ui
 
-        hdr = QLabel("🧠  WHAT JARVIS REMEMBERS")
+        hdr = QLabel("🧠  WHAT JERRY REMEMBERS")
         hdr.setFont(QFont("Courier New", 12, QFont.Weight.Bold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         self._lay.addWidget(hdr)
@@ -2346,7 +2662,7 @@ class MemoryOverlay(_HudOverlay):
 
 
 class ClipboardPanel(QWidget):
-    """Floating panel shown when text is copied — offers quick Jarvis actions."""
+    """Floating panel shown when text is copied — offers quick Jerry actions."""
 
     action_requested = pyqtSignal(str)
     _W, _H = 326, 112
@@ -2878,7 +3194,7 @@ class RemoteKeyOverlay(QWidget):
         self._qr_label.setStyleSheet(
             "color: #00ff88; background: #001a0d; border-radius: 10px;"
         )
-        self._timer_lbl.setText("Phone connected — JARVIS ready")
+        self._timer_lbl.setText("Phone connected — JERRY ready")
         self._timer_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
 
     def _refresh_key(self):
@@ -2930,6 +3246,8 @@ class MainWindow(QMainWindow):
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
     _quiz_hide_sig  = pyqtSignal()
     _review_sig     = pyqtSignal(str, str, object, object)  # document review payload
+    _custom_wake_sig = pyqtSignal(object)                   # WakeEvent from worker thread
+    _custom_wake_status_sig = pyqtSignal(str)               # wake engine status text
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -2937,7 +3255,8 @@ class MainWindow(QMainWindow):
 
         # Load customization from config
         _cfg = _read_full_config()
-        self._assistant_name: str = (_cfg.get("assistant_name") or "JARVIS").strip()
+        self._assistant_name: str = (_cfg.get("assistant_name") or "Jerry").strip()
+        self._owner_name: str = (_cfg.get("owner_name") or APP_OWNER).strip() or APP_OWNER
         _display = self._assistant_name.upper()
 
         # Apply the saved UI colour BEFORE panels/stylesheets are built
@@ -2945,25 +3264,46 @@ class MainWindow(QMainWindow):
         if _ui_color and _ui_color.lower() != DEFAULT_UI_COLOR:
             apply_ui_accent(_ui_color)
 
-        self.setWindowTitle(f"{_display} — {APP_CREATOR}")
-        self.setMinimumSize(_MIN_W, _MIN_H)
-        self.resize(_DEFAULT_W, _DEFAULT_H)
+        try:
+            from memory.config_manager import get_reduced_effects as _gre
+            self._reduced_effects = _gre()
+        except Exception:
+            self._reduced_effects = False
 
+        self.setWindowTitle(f"{_display} — {self._owner_name}")
+        _ico_path = CONFIG_DIR / "jerry.ico"
+        if _ico_path.is_file():
+            self.setWindowIcon(QIcon(str(_ico_path)))
+        self._force_quit = False
+        self._custom_wake_sig.connect(self._handle_custom_wake)
+        self._custom_wake_status_sig.connect(lambda _st: self._update_tray_tooltip())
+        self._wake_engine = CustomWakeEngine(
+            on_wake=self._on_custom_wake_signal,
+            on_status=self._on_custom_wake_status,
+        ) if CustomWakeEngine is not None else None
+        self._launch_wake_cfg = (
+            load_launch_wake_config(API_FILE) if load_launch_wake_config else {}
+        )
+        self.setMinimumSize(_MIN_W, _MIN_H)
         screen = QApplication.primaryScreen().availableGeometry()
+        # Size comfortably to fit 1366×768–4K + 100–150% Windows scaling cleanly
+        init_w = min(max(_DEFAULT_W, int(screen.width() * 0.86)), screen.width() - 24)
+        init_h = min(max(_DEFAULT_H, int(screen.height() * 0.86)), screen.height() - 24)
+        self.resize(init_w, init_h)
         self.move(
-            (screen.width()  - _DEFAULT_W) // 2,
-            (screen.height() - _DEFAULT_H) // 2,
+            screen.left() + (screen.width()  - init_w) // 2,
+            screen.top()  + (screen.height() - init_h) // 2,
         )
 
         self.on_text_command   = None
         self.on_remote_clicked = None   # callable: () -> (url, key) | None
-        self.on_interrupt      = None   # callable: () -> None — stop JARVIS mid-speech
+        self.on_interrupt      = None   # callable: () -> None — stop JERRY mid-speech
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
-        self.get_plugins       = None   # callable: () -> list[dict], set by JarvisLive
-        self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JarvisLive
-        self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by JarvisLive
+        self.get_plugins       = None   # callable: () -> list[dict], set by JerryLive
+        self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JerryLive
+        self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by JerryLive
         self.on_wake_manual    = None   # callable: () -> None — manual sleep/wake
         self.on_push_to_talk   = None   # callable: (enable: bool) -> str scope
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
@@ -2974,20 +3314,22 @@ class MainWindow(QMainWindow):
         self._customize_overlay: CustomizeOverlay | None = None
 
         central = QWidget()
-        central.setStyleSheet(f"background: {C.BG};")
+        central.setStyleSheet(f"background: {Theme.OBSIDIAN};")
         self.setCentralWidget(central)
 
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(self._build_header())
+        self._header_banner = self._build_header()
+        root.addWidget(self._header_banner)
 
         body = QHBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(0)
+        body.setContentsMargins(6, 6, 6, 4)
+        body.setSpacing(6)
 
+        # Responsive 3-column command-centre proportions: 16% / 58% / 26%
         self._left_panel = self._build_left_panel()
-        body.addWidget(self._left_panel, stretch=0)
+        body.addWidget(self._left_panel, stretch=16)
 
         # Center column: HUD + resizable content panel via QSplitter
         self.hud = HudCanvas(face_path, _display)
@@ -3050,10 +3392,10 @@ class MainWindow(QMainWindow):
         self._center_split.setStretchFactor(0, 3)
         self._center_split.setStretchFactor(1, 1)
         self._center_split.setCollapsible(0, False)
-        body.addWidget(self._center_split, stretch=5)
+        body.addWidget(self._center_split, stretch=58)
 
         self._right_panel = self._build_right_panel()
-        body.addWidget(self._right_panel, stretch=0)
+        body.addWidget(self._right_panel, stretch=26)
 
         root.addLayout(body, stretch=1)
         root.addWidget(self._build_footer())
@@ -3111,15 +3453,25 @@ class MainWindow(QMainWindow):
         sc_intr = QShortcut(QKeySequence("Escape"), self)
         sc_intr.activated.connect(self._do_interrupt)
 
+        # Subtle cinematic startup emblem sequence (skipped in reduced-effects mode)
+        self._splash = None
+        if not self._reduced_effects:
+            self._splash = StartupSplash(self._assistant_name, self._owner_name, central)
+
+        # System tray integration
+        self._tray: QSystemTrayIcon | None = None
+        self._init_system_tray()
+
     def _show_camera_frame(self, img_bytes: bytes):
         """Slot — display camera preview overlay (main thread)."""
         self._cam_preview.show_frame(img_bytes)
         cw = self.centralWidget()
         pw = _CameraPreview._W
         ph = self._cam_preview.height()
+        rw = self._right_panel.width() if hasattr(self, "_right_panel") else _RIGHT_W
         self._cam_preview.setGeometry(
-            cw.width() - _RIGHT_W - pw - 12,
-            cw.height() - ph - 28,
+            cw.width() - rw - pw - 18,
+            cw.height() - ph - 34,
             pw, ph,
         )
 
@@ -3190,9 +3542,9 @@ class MainWindow(QMainWindow):
     # Icon generation — arc-reactor style, rendered with Pillow
     # ------------------------------------------------------------------
     @staticmethod
-    def _build_jarvis_icon(out_path: Path) -> bool:
+    def _build_jerry_icon(out_path: Path) -> bool:
         """
-        Render a JARVIS arc-reactor icon at 4× resolution and downsample
+        Render a JERRY arc-reactor icon at 4× resolution and downsample
         for crisp results at all sizes. Saves a multi-res .ico to out_path.
         Returns True on success.
         """
@@ -3305,7 +3657,7 @@ class MainWindow(QMainWindow):
             sc.TargetPath       = target
             sc.Arguments        = f'"{args}"'
             sc.WorkingDirectory = work_dir
-            sc.Description      = "J.A.R.V.I.S AI Assistant"
+            sc.Description      = "Jerry AI Assistant"
             sc.IconLocation     = icon_loc
             sc.save()
             return
@@ -3320,7 +3672,7 @@ class MainWindow(QMainWindow):
             f'sc.TargetPath = "{target}"',
             f'sc.Arguments = Chr(34) & "{args}" & Chr(34)',
             f'sc.WorkingDirectory = "{work_dir}"',
-            'sc.Description = "J.A.R.V.I.S AI Assistant"',
+            'sc.Description = "Jerry AI Assistant"',
             f'sc.IconLocation = "{icon_loc}"',
             'sc.Save',
         ])
@@ -3432,9 +3784,9 @@ class MainWindow(QMainWindow):
         desktop = self._get_desktop_dir()
 
         # Arc-reactor icon (.ico — also exported as .png for Linux/macOS)
-        ico_path = Path(__file__).resolve().parent / "config" / "jarvis.ico"
+        ico_path = Path(__file__).resolve().parent / "config" / "jerry.ico"
         if not ico_path.exists():
-            self._build_jarvis_icon(ico_path)
+            self._build_jerry_icon(ico_path)
 
         try:
             _os = platform.system()
@@ -3443,14 +3795,14 @@ class MainWindow(QMainWindow):
             if _os == "Windows":
                 pythonw  = python.parent / "pythonw.exe"
                 target   = str(pythonw if pythonw.exists() else python)
-                lnk      = str(desktop / "J.A.R.V.I.S.lnk")
+                lnk      = str(desktop / "Jerrylnk")
                 icon_loc = str(ico_path) if ico_path.exists() else f"{target},0"
                 self._create_lnk_windows(lnk, target, str(script),
                                          str(script.parent), icon_loc)
 
             # ── macOS — proper .app bundle (no Terminal window) ───────────────
             elif _os == "Darwin":
-                app     = desktop / "J.A.R.V.I.S.app"
+                app     = desktop / "Jerryapp"
                 mac_dir = app / "Contents" / "MacOS"
                 res_dir = app / "Contents" / "Resources"
                 mac_dir.mkdir(parents=True, exist_ok=True)
@@ -3458,7 +3810,7 @@ class MainWindow(QMainWindow):
 
                 # Launcher executable (bash — runs as background process,
                 # macOS does NOT open Terminal for executables inside .app bundles)
-                launcher = mac_dir / "JARVIS"
+                launcher = mac_dir / "JERRY"
                 launcher.write_text(
                     "#!/usr/bin/env bash\n"
                     f'cd "{script.parent}"\n'
@@ -3473,10 +3825,10 @@ class MainWindow(QMainWindow):
                     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
                     '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
                     '<plist version="1.0"><dict>\n'
-                    '  <key>CFBundleExecutable</key><string>JARVIS</string>\n'
+                    '  <key>CFBundleExecutable</key><string>JERRY</string>\n'
                     '  <key>CFBundleIdentifier</key>'
-                    '<string>com.jarvis.assistant</string>\n'
-                    '  <key>CFBundleName</key><string>J.A.R.V.I.S</string>\n'
+                    '<string>com.jerry.assistant</string>\n'
+                    '  <key>CFBundleName</key><string>Jerry</string>\n'
                     '  <key>CFBundlePackageType</key><string>APPL</string>\n'
                     '  <key>CFBundleVersion</key><string>1.0</string>\n'
                     '</dict></plist>\n'
@@ -3514,10 +3866,10 @@ class MainWindow(QMainWindow):
                         png_path = ico_path  # fallback to .ico
 
                 icon_line = f"Icon={png_path}\n" if png_path.exists() else ""
-                desk = desktop / "J.A.R.V.I.S.desktop"
+                desk = desktop / "Jerrydesktop"
                 desk.write_text(
                     "[Desktop Entry]\n"
-                    "Name=J.A.R.V.I.S\n"
+                    "Name=Jerry\n"
                     f"Exec={python} {script}\n"
                     f"Path={script.parent}\n"
                     "Type=Application\n"
@@ -3564,11 +3916,15 @@ class MainWindow(QMainWindow):
         # Camera preview — bottom-right corner of the center/HUD area
         pw = _CameraPreview._W
         ph = self._cam_preview.height() or _CameraPreview._H
+        rw = self._right_panel.width() if hasattr(self, "_right_panel") else _RIGHT_W
         self._cam_preview.setGeometry(
-            cw.width() - _RIGHT_W - pw - 12,
-            cw.height() - ph - 28,
+            cw.width() - rw - pw - 18,
+            cw.height() - ph - 34,
             pw, ph,
         )
+        # Startup splash keeps full central coverage while playing
+        if getattr(self, "_splash", None) is not None and not self._splash._done:
+            self._splash.setGeometry(cw.rect())
         # Clipboard panel — bottom-center
         if hasattr(self, '_clipboard_panel') and self._clipboard_panel.isVisible():
             self._position_clipboard_panel()
@@ -3590,10 +3946,10 @@ class MainWindow(QMainWindow):
         # NET
         net = snap["net"]
         if net < 1.0:
-            net_str = f"{net*1024:.0f}KB/s"
+            net_str = f"{net*1024:.0f} KB/s"
         else:
-            net_str = f"{net:.1f}MB/s"
-        net_pct = min(100, net * 10)  # 10 MB/s = %100
+            net_str = f"{net:.1f} MB/s"
+        net_pct = min(100, net * 10)  # 10 MB/s = 100%
         self._bar_net.set_value(net_pct, net_str)
 
         # GPU
@@ -3628,213 +3984,310 @@ class MainWindow(QMainWindow):
 
 
     def _build_header(self) -> QWidget:
-        w = QWidget()
-        w.setFixedHeight(54)
-        w.setStyleSheet(f"background: {C.DARK}; border-bottom: 1px solid {C.BORDER_B};")
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(16, 0, 16, 0)
-
-        def _badge(txt, color=C.TEXT_MED):
-            l = QLabel(txt)
-            l.setFont(QFont("Courier New", 8))
-            l.setStyleSheet(f"color: {color}; background: transparent;")
-            return l
-
-        lay.addWidget(_badge(APP_CREATOR, C.PRI_DIM))
-        lay.addSpacing(8)
         self._drawer_btn = QPushButton("⚙")
-        self._drawer_btn.setFixedSize(26, 26)
-        self._drawer_btn.setFont(QFont("Courier New", 11))
+        self._drawer_btn.setFixedSize(28, 28)
+        self._drawer_btn.setFont(_ui_font(12))
         self._drawer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._drawer_btn.setToolTip("Settings & Controls")
         self._drawer_btn.setStyleSheet(f"""
             QPushButton {{
-                background: transparent; color: {C.TEXT_DIM};
-                border: 1px solid {C.BORDER}; border-radius: 4px;
+                background: rgba(7, 17, 36, 200); color: {Theme.TEXT_MED};
+                border: 1px solid {Theme.CRIMSON_MUTE}; border-radius: 5px;
             }}
-            QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI_DIM}; }}
-            QPushButton:checked {{ color: {C.PRI}; border-color: {C.PRI}; background: {C.PRI_GHO}; }}
+            QPushButton:hover {{
+                color: {Theme.TEXT_PRIMARY}; border-color: {Theme.ELECTRIC_RED};
+                background: rgba(229, 9, 36, 50);
+            }}
+            QPushButton:checked {{
+                color: {Theme.ELECTRIC_RED}; border-color: {Theme.ELECTRIC_RED};
+                background: rgba(229, 9, 36, 70);
+            }}
         """)
         self._drawer_btn.setCheckable(True)
         self._drawer_btn.clicked.connect(self._toggle_drawer)
-        lay.addWidget(self._drawer_btn)
-        lay.addStretch()
 
-        mid = QVBoxLayout(); mid.setSpacing(1)
-        _disp = self._assistant_name.upper()
-        self._title_lbl = QLabel(_disp)
-        self._title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._title_lbl.setFont(QFont("Courier New", 17, QFont.Weight.Bold))
-        self._title_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
-        mid.addWidget(self._title_lbl)
-        _sub_text = ("A Friendly Assistant"
-                     if _disp in ("JARVIS", "J.A.R.V.I.S")
-                     else "Personal AI Assistant")
-        self._sub_lbl = QLabel(_sub_text)
-        self._sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._sub_lbl.setFont(QFont("Courier New", 7))
-        self._sub_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
-        mid.addWidget(self._sub_lbl)
-        lay.addLayout(mid)
-        lay.addStretch()
-
-        right_col = QVBoxLayout(); right_col.setSpacing(2)
         self._clock_lbl = QLabel("00:00:00")
-        self._clock_lbl.setFont(QFont("Courier New", 14, QFont.Weight.Bold))
-        self._clock_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        self._clock_lbl.setFont(_mono_font(18, bold=True))
+        self._clock_lbl.setStyleSheet(
+            f"color: {Theme.TEXT_PRIMARY}; background: transparent; border: none;"
+        )
         self._clock_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
-        right_col.addWidget(self._clock_lbl)
+
         self._date_lbl = QLabel("")
-        self._date_lbl.setFont(QFont("Courier New", 7))
-        self._date_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        self._date_lbl.setFont(_ui_font(9, bold=True))
+        self._date_lbl.setStyleSheet(
+            f"color: {Theme.TEXT_MED}; background: transparent; border: none;"
+        )
         self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
-        right_col.addWidget(self._date_lbl)
-        lay.addLayout(right_col)
-        return w
+
+        # Kept for compatibility with _apply_name_update()
+        self._title_lbl = QLabel(self._assistant_name.upper())
+        self._title_lbl.hide()
+        self._sub_lbl = QLabel("Your Personal AI Assistant")
+        self._sub_lbl.hide()
+
+        hdr = HeaderBanner(
+            owner_name=self._owner_name,
+            assistant_name=self._assistant_name,
+            settings_btn=self._drawer_btn,
+            clock_lbl=self._clock_lbl,
+            date_lbl=self._date_lbl,
+        )
+        hdr.set_reduced_effects(self._reduced_effects)
+        return hdr
 
     def _tick_clock(self):
         self._clock_lbl.setText(time.strftime("%H:%M:%S"))
-        self._date_lbl.setText(time.strftime("%a %d %b %Y"))
+        self._date_lbl.setText(time.strftime("%a, %d %b %Y"))
+
+    def _make_icon_badge(self, kind: str, color: str, size: int = 20) -> QWidget:
+        class _MiniIcon(QWidget):
+            def paintEvent(self_w, _):
+                p = QPainter(self_w)
+                if not p.isActive():
+                    return
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                draw_vector_icon(p, kind, QRectF(self_w.rect()).adjusted(1, 1, -1, -1), qcol(color))
+                p.end()
+        w = _MiniIcon()
+        w.setFixedSize(size, size)
+        w.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        return w
 
     def _build_left_panel(self) -> QWidget:
-        w = QWidget()
-        w.setFixedWidth(_LEFT_W)
-        w.setStyleSheet(f"background: {C.DARK}; border-right: 1px solid {C.BORDER};")
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 10, 8, 10)
-        lay.setSpacing(6)
+        outer = QWidget()
+        outer.setObjectName("LeftPanel")
+        outer.setMinimumWidth(196)
+        outer.setMaximumWidth(360)
+        outer.setStyleSheet("QWidget#LeftPanel { background: transparent; }")
+        outer_lay = QVBoxLayout(outer)
+        outer_lay.setContentsMargins(0, 0, 0, 0)
+        outer_lay.setSpacing(6)
 
-        hdr = QLabel("◈ SYS MONITOR")
-        hdr.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-        hdr.setStyleSheet(f"color: {C.PRI}; background: transparent; "
-                          f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 4px;")
+        # Top System Monitor angular glass card
+        mon_card = AngularCard(cut=11.0, bg_alpha=214, reduced_effects=self._reduced_effects)
+        self._mon_card = mon_card
+        lay = QVBoxLayout(mon_card)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(5)
+
+        hdr = SectionHeader("SYSTEM MONITOR")
         lay.addWidget(hdr)
-        lay.addSpacing(2)
 
-        self._bar_cpu = MetricBar("CPU", C.PRI)
-        self._bar_mem = MetricBar("MEM", C.ACC2)
-        self._bar_net = MetricBar("NET", C.GREEN)
-        self._bar_gpu = MetricBar("GPU", C.ACC)
-        self._bar_tmp = MetricBar("TMP", "#ff6688")
-
-        for bar in [self._bar_cpu, self._bar_mem, self._bar_net,
-                    self._bar_gpu, self._bar_tmp]:
+        self._bar_cpu  = MetricBar("CPU",  Theme.CYAN,         icon_kind="cpu",  warn_threshold=True)
+        self._bar_mem  = MetricBar("MEM",  Theme.SAFFRON,      icon_kind="mem",  warn_threshold=True)
+        self._bar_net  = MetricBar("NET",  Theme.GREEN,        icon_kind="net")
+        self._bar_gpu  = MetricBar("GPU",  Theme.PURPLE,       icon_kind="gpu")
+        self._bar_tmp  = MetricBar("TEMP", Theme.ELECTRIC_RED, icon_kind="temp", warn_threshold=True)
+        self._metric_bars = [self._bar_cpu, self._bar_mem, self._bar_net,
+                             self._bar_gpu, self._bar_tmp]
+        for bar in self._metric_bars:
+            bar.set_reduced_effects(self._reduced_effects)
             lay.addWidget(bar)
 
-        lay.addSpacing(4)
+        lay.addSpacing(2)
 
-        info_panel = QWidget()
-        info_panel.setStyleSheet(
-            f"background: {C.PANEL2}; border: 1px solid {C.BORDER}; border-radius: 4px;"
-        )
-        ip_lay = QVBoxLayout(info_panel)
-        ip_lay.setContentsMargins(6, 5, 6, 5)
+        # System Info panel (UP, PROC, OS)
+        info_card = AngularCard(cut=7.0, bg_alpha=225, border_color=Theme.CRIMSON_MUTE,
+                                reduced_effects=self._reduced_effects)
+        self._info_card = info_card
+        ip_lay = QVBoxLayout(info_card)
+        ip_lay.setContentsMargins(10, 7, 10, 7)
         ip_lay.setSpacing(3)
 
+        up_row = QHBoxLayout(); up_row.setSpacing(7)
+        up_row.addWidget(self._make_icon_badge("clock", Theme.TEXT_MED, 16))
         self._uptime_lbl = QLabel("UP  --:--")
-        self._uptime_lbl.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
-        self._uptime_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent; border: none;")
-        ip_lay.addWidget(self._uptime_lbl)
+        self._uptime_lbl.setFont(_mono_font(9, bold=True))
+        self._uptime_lbl.setStyleSheet(f"color: {Theme.GREEN}; background: transparent; border: none;")
+        up_row.addWidget(self._uptime_lbl, 1)
+        ip_lay.addLayout(up_row)
 
+        proc_row = QHBoxLayout(); proc_row.setSpacing(7)
+        proc_row.addSpacing(23)
         self._proc_lbl = QLabel("PROC  --")
-        self._proc_lbl.setFont(QFont("Courier New", 8))
-        self._proc_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none;")
-        ip_lay.addWidget(self._proc_lbl)
+        self._proc_lbl.setFont(_mono_font(9))
+        self._proc_lbl.setStyleSheet(f"color: {Theme.TEXT_PRIMARY}; background: transparent; border: none;")
+        proc_row.addWidget(self._proc_lbl, 1)
+        ip_lay.addLayout(proc_row)
 
+        os_row = QHBoxLayout(); os_row.setSpacing(7)
+        os_row.addWidget(self._make_icon_badge("os", Theme.TEXT_PRIMARY, 16))
         os_name = {"Windows": "WIN", "Darwin": "macOS", "Linux": "LINUX"}.get(_OS, _OS.upper())
         os_lbl = QLabel(f"OS  {os_name}")
-        os_lbl.setFont(QFont("Courier New", 8))
-        os_lbl.setStyleSheet(f"color: {C.ACC2}; background: transparent; border: none;")
-        ip_lay.addWidget(os_lbl)
+        os_lbl.setFont(_mono_font(9, bold=True))
+        os_lbl.setStyleSheet(f"color: {Theme.GOLD}; background: transparent; border: none;")
+        os_row.addWidget(os_lbl, 1)
+        ip_lay.addLayout(os_row)
 
-        lay.addWidget(info_panel)
-        lay.addSpacing(4)
+        lay.addWidget(info_card)
 
-        lay.addStretch()
+        # Rooftop Indian Spider-Man artwork tucked smoothly beneath hardware monitor
+        self._hero_art = SidebarHeroWidget()
+        lay.addWidget(self._hero_art, stretch=1)
 
-        for txt, col in [
-            ("AI CORE\nACTIVE",  C.GREEN),
-            ("SEC\nCLEARED",     C.PRI),
-            ("PROTOCOL\n" + APP_PROTOCOL,   C.TEXT_DIM),
-        ]:
-            lbl = QLabel(txt)
-            lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lbl.setStyleSheet(
-                f"color: {col}; background: {C.PANEL2};"
-                f"border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 4px;"
-            )
-            lay.addWidget(lbl)
+        outer_lay.addWidget(mon_card, stretch=1)
 
-        return w
+        # Bottom three compact status cards (AI CORE, SECURITY, PROTOCOL)
+        status_card = AngularCard(cut=10.0, bg_alpha=218, reduced_effects=self._reduced_effects)
+        self._status_card = status_card
+        sc_lay = QVBoxLayout(status_card)
+        sc_lay.setContentsMargins(10, 7, 10, 7)
+        sc_lay.setSpacing(4)
+
+        for idx, (icon_kind, title, val, col) in enumerate([
+            ("core",   "AI CORE",  "ACTIVE",       Theme.GREEN),
+            ("shield", "SECURITY", "CLEARED",      Theme.CYAN),
+            ("layers", "PROTOCOL", APP_PROTOCOL,   Theme.TEXT_PRIMARY),
+        ]):
+            row_w = QWidget()
+            row_w.setStyleSheet("background: transparent;")
+            cl = QHBoxLayout(row_w)
+            cl.setContentsMargins(2, 4, 2, 4)
+            cl.setSpacing(8)
+            cl.addWidget(self._make_icon_badge(icon_kind, Theme.ELECTRIC_RED, 18))
+            tl = QLabel(title)
+            tl.setFont(heading_font(8, bold=True, letter_spacing=0.8))
+            tl.setStyleSheet(f"color: {Theme.TEXT_PRIMARY}; background: transparent; border: none;")
+            vl = QLabel(val)
+            vl.setFont(_mono_font(8, bold=True))
+            vl.setStyleSheet(f"color: {col}; background: transparent; border: none;")
+            vl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            cl.addWidget(tl)
+            cl.addStretch()
+            cl.addWidget(vl)
+            sc_lay.addWidget(row_w)
+            if idx < 2:
+                div = QFrame()
+                div.setFrameShape(QFrame.Shape.HLine)
+                div.setFixedHeight(1)
+                div.setStyleSheet(f"background: {Theme.CRIMSON_DARK}; border: none;")
+                sc_lay.addWidget(div)
+
+        outer_lay.addWidget(status_card, stretch=0)
+        return outer
+
     def _build_right_panel(self) -> QWidget:
-        w = QWidget()
-        w.setFixedWidth(_RIGHT_W)
-        w.setStyleSheet(f"background: {C.DARK}; border-left: 1px solid {C.BORDER};")
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 8, 8, 8)
+        outer = QWidget()
+        outer.setObjectName("RightPanel")
+        outer.setMinimumWidth(286)
+        outer.setMaximumWidth(520)
+        outer.setStyleSheet("QWidget#RightPanel { background: transparent; }")
+        lay = QVBoxLayout(outer)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
 
-        def _sec(txt):
-            l = QLabel(f"▸ {txt}")
-            l.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-            l.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
-            return l
+        # ── Activity Log card (with spiderwebs + Mughal skyline silhouette) ─
+        log_card = AngularCard(cut=11.0, bg_alpha=216, webs=True,
+                               skyline_asset="log_skyline.png",
+                               reduced_effects=self._reduced_effects)
+        self._log_card = log_card
+        log_lay = QVBoxLayout(log_card)
+        log_lay.setContentsMargins(10, 8, 10, 10)
+        log_lay.setSpacing(6)
 
-        lay.addWidget(_sec("ACTIVITY LOG"))
+        clear_btn = QPushButton("CLEAR")
+        clear_btn.setFixedHeight(21)
+        clear_btn.setFont(heading_font(7, bold=True, letter_spacing=1.0))
+        clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        clear_btn.setToolTip("Clear activity log")
+        clear_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: rgba(20, 8, 18, 220); color: {Theme.TEXT_PRIMARY};
+                border: 1px solid {Theme.CRIMSON}; border-radius: 4px;
+                padding: 0 10px;
+            }}
+            QPushButton:hover {{
+                background: rgba(229, 9, 36, 75);
+                border-color: {Theme.ELECTRIC_RED};
+                color: {Theme.TEXT_PRIMARY};
+            }}
+        """)
+        log_lay.addWidget(SectionHeader("ACTIVITY LOG", right_widget=clear_btn))
+
         self._log = LogWidget()
-        lay.addWidget(self._log, stretch=1)
+        clear_btn.clicked.connect(self._log.clear)
+        log_lay.addWidget(self._log, stretch=1)
+        if FeedbackBar is not None:
+            self._feedback_bar = FeedbackBar()
+            self._feedback_bar.feedback_triggered.connect(self._on_feedback_action)
+            log_lay.addWidget(self._feedback_bar)
+        lay.addWidget(log_card, stretch=1)
 
-        sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
-        lay.addWidget(sep)
+        # ── File Upload card ─────────────────────────────────────────────────
+        up_card = AngularCard(cut=11.0, bg_alpha=214, reduced_effects=self._reduced_effects)
+        self._up_card = up_card
+        up_lay = QVBoxLayout(up_card)
+        up_lay.setContentsMargins(10, 8, 10, 9)
+        up_lay.setSpacing(5)
 
-        lay.addWidget(_sec("FILE UPLOAD"))
+        up_lay.addWidget(SectionHeader("FILE UPLOAD"))
         self._drop_zone = FileDropZone()
         self._drop_zone.file_selected.connect(self._on_file_selected)
-        lay.addWidget(self._drop_zone)
+        up_lay.addWidget(self._drop_zone)
 
         self._file_hint = QLabel("No file loaded — drop or click above to upload")
-        self._file_hint.setFont(QFont("Courier New", 7))
-        self._file_hint.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+        self._file_hint.setFont(_ui_font(7))
+        self._file_hint.setStyleSheet(f"color: {Theme.TEXT_DIM}; background: transparent; border: none;")
         self._file_hint.setWordWrap(True)
-        lay.addWidget(self._file_hint)
+        self._file_hint.hide()  # shown cleanly once a file is selected
+        up_lay.addWidget(self._file_hint)
+        lay.addWidget(up_card, stretch=0)
 
-        sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
-        sep2.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
-        lay.addWidget(sep2)
+        # ── Command Input card ───────────────────────────────────────────────
+        cmd_card = AngularCard(cut=11.0, bg_alpha=216, reduced_effects=self._reduced_effects)
+        self._cmd_card = cmd_card
+        cmd_lay = QVBoxLayout(cmd_card)
+        cmd_lay.setContentsMargins(10, 8, 10, 10)
+        cmd_lay.setSpacing(8)
 
-        lay.addWidget(_sec("COMMAND INPUT"))
-        lay.addLayout(self._build_input_row())
+        cmd_lay.addWidget(SectionHeader("COMMAND INPUT"))
+        cmd_lay.addLayout(self._build_input_row())
 
-        self._interrupt_btn = QPushButton("✋  INTERRUPT  [ESC]")
-        self._interrupt_btn.setFixedHeight(34)
-        self._interrupt_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(7)
+
+        self._interrupt_btn = QPushButton("■  INTERRUPT [ESC]")
+        self._interrupt_btn.setFixedHeight(38)
+        self._interrupt_btn.setFont(heading_font(8, bold=True, letter_spacing=0.6))
         self._interrupt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._interrupt_btn.setStyleSheet(f"""
             QPushButton {{
-                background: #140008; color: {C.MUTED_C};
-                border: 1px solid {C.MUTED_C}; border-radius: 3px;
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 rgba(88, 10, 24, 235), stop:1 rgba(42, 6, 14, 240));
+                color: {Theme.TEXT_PRIMARY};
+                border: 1.4px solid {Theme.ELECTRIC_RED};
+                border-radius: 6px;
+                padding: 0 6px;
             }}
             QPushButton:hover {{
-                background: #200010; border: 1px solid #ff6688;
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 rgba(145, 16, 36, 245), stop:1 rgba(76, 10, 22, 245));
+                border-color: #FF6E7A;
             }}
             QPushButton:pressed {{
-                background: #300018;
+                background: {Theme.CRIMSON};
+            }}
+            QPushButton:disabled {{
+                color: {Theme.TEXT_DIM}; border-color: {Theme.BORDER_SOFT};
+                background: rgba(14, 20, 34, 180);
             }}
         """)
         self._interrupt_btn.clicked.connect(self._do_interrupt)
-        lay.addWidget(self._interrupt_btn)
+        btn_row.addWidget(self._interrupt_btn, stretch=1)
 
-        self._mute_btn = QPushButton("🎙  MICROPHONE ACTIVE")
-        self._mute_btn.setFixedHeight(30)
-        self._mute_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        self._mute_btn = QPushButton("🎙  MIC ACTIVE")
+        self._mute_btn.setFixedHeight(38)
+        self._mute_btn.setFont(heading_font(8, bold=True, letter_spacing=0.6))
         self._mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._mute_btn.clicked.connect(self._toggle_mute)
         self._style_mute_btn()
-        lay.addWidget(self._mute_btn)
+        btn_row.addWidget(self._mute_btn, stretch=1)
 
-        return w
+        cmd_lay.addLayout(btn_row)
+        lay.addWidget(cmd_card, stretch=0)
+
+        return outer
 
     def _build_quick_drawer(self) -> QWidget:
         """Floating overlay panel shown when the ⚙ header button is toggled."""
@@ -3859,10 +4312,10 @@ class MainWindow(QMainWindow):
         w.setObjectName("QuickDrawer")
         w.setStyleSheet(f"""
             QWidget#QuickDrawer {{
-                background: {C.DARK};
-                border: 1px solid {C.BORDER_B};
+                background: {Theme.OBSIDIAN};
+                border: 1.4px solid {Theme.CRIMSON};
                 border-top: none;
-                border-radius: 0 0 6px 6px;
+                border-radius: 0 0 8px 8px;
             }}
         """)
         w.hide()
@@ -3871,9 +4324,9 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(10, 8, 10, 10)
         lay.setSpacing(5)
 
-        hdr = QLabel("◈ CONTROLS")
-        hdr.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-        hdr.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent; "
+        hdr = QLabel("◈  CONTROLS")
+        hdr.setFont(_ui_font(7, bold=True))
+        hdr.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent; border: none; "
                           f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 4px;")
         lay.addWidget(hdr)
 
@@ -3960,6 +4413,14 @@ class MainWindow(QMainWindow):
         lay.addWidget(self._hud_btn)
         self._refresh_hud_btn()
 
+        self._effects_btn = QPushButton()
+        self._effects_btn.setFixedHeight(26)
+        self._effects_btn.setFont(QFont("Courier New", 7))
+        self._effects_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._effects_btn.clicked.connect(self._toggle_reduced_effects)
+        lay.addWidget(self._effects_btn)
+        self._refresh_effects_btn()
+
         audio_btn = QPushButton("🎧  AUDIO DEVICES")
         audio_btn.setFixedHeight(26)
         audio_btn.setFont(QFont("Courier New", 7))
@@ -3975,6 +4436,30 @@ class MainWindow(QMainWindow):
         mem_btn.setStyleSheet(_BTN_STYLE_DIM)
         mem_btn.clicked.connect(self._open_memory_panel)
         lay.addWidget(mem_btn)
+
+        intel_btn = QPushButton("⚡  INTELLIGENCE & LEARNING")
+        intel_btn.setFixedHeight(26)
+        intel_btn.setFont(QFont("Courier New", 7))
+        intel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        intel_btn.setStyleSheet(_BTN_STYLE_PRI)
+        intel_btn.clicked.connect(self._open_intelligence_panel)
+        lay.addWidget(intel_btn)
+
+        ws_btn = QPushButton("🖥  WINDOWS SKILLS")
+        ws_btn.setFixedHeight(26)
+        ws_btn.setFont(QFont("Courier New", 7))
+        ws_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ws_btn.setStyleSheet(_BTN_STYLE_PRI)
+        ws_btn.clicked.connect(self._open_windows_skills_panel)
+        lay.addWidget(ws_btn)
+
+        wake_cfg_btn = QPushButton("🎙  LAUNCH & VOICE WAKE")
+        wake_cfg_btn.setFixedHeight(26)
+        wake_cfg_btn.setFont(QFont("Courier New", 7))
+        wake_cfg_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        wake_cfg_btn.setStyleSheet(_BTN_STYLE_PRI)
+        wake_cfg_btn.clicked.connect(self._open_launch_wake_panel)
+        lay.addWidget(wake_cfg_btn)
 
         plugin_btn = QPushButton("🧩  PLUGINS")
         plugin_btn.setFixedHeight(26)
@@ -4007,37 +4492,54 @@ class MainWindow(QMainWindow):
     def _position_quick_drawer(self):
         if not hasattr(self, '_quick_drawer'):
             return
-        _W = 220
+        _W = 240
         self._quick_drawer.setFixedWidth(_W)
         self._quick_drawer.adjustSize()
-        self._quick_drawer.setGeometry(12, 54, _W, self._quick_drawer.sizeHint().height())
+        self._quick_drawer.setGeometry(16, 74, _W, self._quick_drawer.sizeHint().height())
 
     def _build_input_row(self) -> QHBoxLayout:
-        row = QHBoxLayout(); row.setSpacing(5)
+        row = QHBoxLayout()
+        row.setSpacing(6)
         self._input = QLineEdit()
-        self._input.setPlaceholderText("Type a command or question…")
-        self._input.setFont(QFont("Courier New", 9))
-        self._input.setFixedHeight(30)
+        self._input.setPlaceholderText("Type a command or question...")
+        self._input.setFont(_ui_font(10))
+        self._input.setFixedHeight(36)
         self._input.setStyleSheet(f"""
             QLineEdit {{
-                background: #000d14; color: {C.WHITE};
-                border: 1px solid {C.BORDER}; border-radius: 3px; padding: 3px 7px;
+                background: {Theme.NAVY_DEEP}; color: {Theme.TEXT_PRIMARY};
+                border: 1.2px solid {Theme.CRIMSON_MUTE};
+                border-radius: 6px; padding: 4px 11px;
+                selection-background-color: {Theme.CRIMSON};
             }}
-            QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
+            QLineEdit:focus {{
+                border: 1.5px solid {Theme.ELECTRIC_RED};
+                background: {Theme.PANEL_INNER};
+            }}
         """)
         self._input.returnPressed.connect(self._send)
         row.addWidget(self._input)
 
-        send = QPushButton("▸")
-        send.setFixedSize(30, 30)
-        send.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
+        send = QPushButton("➤")
+        send.setFixedSize(40, 36)
+        send.setFont(_ui_font(13, bold=True))
         send.setCursor(Qt.CursorShape.PointingHandCursor)
+        send.setToolTip("Send command")
         send.setStyleSheet(f"""
             QPushButton {{
-                background: {C.PANEL}; color: {C.PRI};
-                border: 1px solid {C.PRI_DIM}; border-radius: 3px;
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 rgba(120, 10, 28, 235), stop:1 rgba(54, 6, 16, 240));
+                color: {Theme.TEXT_PRIMARY};
+                border: 1.3px solid {Theme.ELECTRIC_RED};
+                border-radius: 6px;
             }}
-            QPushButton:hover {{ background: {C.PRI_GHO}; border: 1px solid {C.PRI}; }}
+            QPushButton:hover {{
+                background: {Theme.CRIMSON};
+                border-color: #FF7882;
+            }}
+            QPushButton:pressed {{
+                background: {Theme.ELECTRIC_RED};
+                color: {Theme.OBSIDIAN};
+            }}
         """)
         send.clicked.connect(self._send)
         row.addWidget(send)
@@ -4165,7 +4667,7 @@ class MainWindow(QMainWindow):
     # while translating the tag would mean a table per language, which is worse.
     # A shape carries it in every language, and shape plus colour still reads
     # for someone who cannot separate red from amber. What the marks mean
-    # arrives the way everything else does: JARVIS says it out loud.
+    # arrives the way everything else does: JERRY says it out loud.
     _REVIEW_MARKS = {"serious": ("RED", "▲"), "caution": ("ACC2", "●"), "note": ("PRI_DIM", "·")}
 
     @staticmethod
@@ -4240,7 +4742,7 @@ class MainWindow(QMainWindow):
     # An interactive twin of the content panel. The plugin only ever hands over
     # questions; everything about asking, marking and reporting happens here,
     # and the finished result is pushed back into the conversation the same way
-    # a dropped file is — as a message JARVIS reads and responds to. That keeps
+    # a dropped file is — as a message JERRY reads and responds to. That keeps
     # the tool call short (it returns the moment the board is up) and leaves the
     # talking to the assistant, in the user's own language.
 
@@ -4447,7 +4949,7 @@ class MainWindow(QMainWindow):
         elif verdict is False:
             mark, colour = "✕  " + str(q.get("answer", "")), C.RED
         else:
-            # Open answers and near-miss gap-fills are JARVIS's to judge. Saying
+            # Open answers and near-miss gap-fills are JERRY's to judge. Saying
             # so is honest; marking it wrong here would be a guess.
             mark, colour = "…  noted — I'll go over this one with you", C.ACC2
         note = q.get("note") or ""
@@ -4482,7 +4984,7 @@ class MainWindow(QMainWindow):
 
         self._log.append_log(f"QUIZ: {topic or 'quiz'} — {right}/{total} correct")
 
-        # Hand it back to JARVIS as a message, not as a tool return: the tool
+        # Hand it back to JERRY as a message, not as a tool return: the tool
         # call ended minutes ago. This is the same channel a dropped file uses.
         lines = [f"[QUIZ_DONE] topic={topic or 'general'} | "
                  f"auto-marked {right}/{total} correct"
@@ -4507,19 +5009,21 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self.on_text_command, args=(msg,), daemon=True).start()
 
     def _build_footer(self) -> QWidget:
-        w = QWidget()
-        w.setFixedHeight(22)
-        w.setStyleSheet(f"background: {C.DARK}; border-top: 1px solid {C.BORDER};")
-        lay = QHBoxLayout(w); lay.setContentsMargins(14, 0, 14, 0)
+        w = FooterBanner()
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(16, 2, 16, 0)
 
-        def _fl(txt, color=C.TEXT_MED):
-            l = QLabel(txt); l.setFont(QFont("Courier New", 7))
-            l.setStyleSheet(f"color: {color}; background: transparent;")
+        def _fl(txt, color=Theme.TEXT_MED, bold=False):
+            l = QLabel(txt)
+            l.setFont(_ui_font(8, bold=bold))
+            l.setStyleSheet(f"color: {color}; background: transparent; border: none;")
             return l
 
-        lay.addWidget(_fl("[F4] Mute  ·  [F11] Fullscreen"))
+        lay.addWidget(_fl("[F4] Mute    [F11] Fullscreen    [ESC] Interrupt", Theme.TEXT_MED))
         lay.addStretch()
-        lay.addWidget(_fl("By FatihMakes", C.PRI_DIM))
+        owner_l = _fl(self._owner_name, Theme.TEXT_PRIMARY, bold=True)
+        owner_l.setFont(heading_font(7, bold=True, letter_spacing=1.1))
+        lay.addWidget(owner_l)
         return w
 
     def _on_file_selected(self, path: str):
@@ -4528,7 +5032,8 @@ class MainWindow(QMainWindow):
         cat  = _file_category(p)
         icon, _ = _FILE_ICONS.get(cat, _FILE_ICONS["unknown"])
         size = _fmt_size(p.stat().st_size)
-        self._file_hint.setText(f"{icon}  {p.name}  ·  {size}  ·  Tell {self._assistant_name} what to do with it")
+        self._file_hint.setText(f"{icon}  {p.name}  •  {size}  •  Tell {self._assistant_name} what to do with it")
+        self._file_hint.show()
         self._log.append_log(f"FILE: {p.name} ({size}) loaded")
         if self.on_text_command:
             msg = (
@@ -4582,7 +5087,7 @@ class MainWindow(QMainWindow):
                 key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                     r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ)
                 try:
-                    winreg.QueryValueEx(key, "JARVIS_AI")
+                    winreg.QueryValueEx(key, "JERRY_AI")
                     return True
                 except FileNotFoundError:
                     return False
@@ -4590,9 +5095,9 @@ class MainWindow(QMainWindow):
                     winreg.CloseKey(key)
             elif _OS == "Darwin":
                 return (Path.home() / "Library" / "LaunchAgents"
-                        / "com.jarvis.assistant.plist").exists()
+                        / "com.jerry.assistant.plist").exists()
             else:
-                return (Path.home() / ".config" / "autostart" / "jarvis.desktop").exists()
+                return (Path.home() / ".config" / "autostart" / "jerry.desktop").exists()
         except Exception:
             return False
 
@@ -4605,17 +5110,17 @@ class MainWindow(QMainWindow):
                 reg = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                     r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
                 if currently_on:
-                    winreg.DeleteValue(reg, "JARVIS_AI")
+                    winreg.DeleteValue(reg, "JERRY_AI")
                 else:
                     pythonw = Path(sys.executable).parent / "pythonw.exe"
                     exe = str(pythonw if pythonw.exists() else sys.executable)
-                    winreg.SetValueEx(reg, "JARVIS_AI", 0, winreg.REG_SZ,
+                    winreg.SetValueEx(reg, "JERRY_AI", 0, winreg.REG_SZ,
                                       f'"{exe}" "{script}"')
                 winreg.CloseKey(reg)
             elif _OS == "Darwin":
                 plist_dir = Path.home() / "Library" / "LaunchAgents"
                 plist_dir.mkdir(parents=True, exist_ok=True)
-                plist = plist_dir / "com.jarvis.assistant.plist"
+                plist = plist_dir / "com.jerry.assistant.plist"
                 if currently_on:
                     plist.unlink(missing_ok=True)
                 else:
@@ -4624,7 +5129,7 @@ class MainWindow(QMainWindow):
                         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
                         '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
                         '<plist version="1.0"><dict>\n'
-                        '  <key>Label</key><string>com.jarvis.assistant</string>\n'
+                        '  <key>Label</key><string>com.jerry.assistant</string>\n'
                         '  <key>ProgramArguments</key><array>\n'
                         f'    <string>{sys.executable}</string>\n'
                         f'    <string>{script}</string>\n'
@@ -4635,7 +5140,7 @@ class MainWindow(QMainWindow):
             else:
                 desk_dir = Path.home() / ".config" / "autostart"
                 desk_dir.mkdir(parents=True, exist_ok=True)
-                desk = desk_dir / "jarvis.desktop"
+                desk = desk_dir / "jerry.desktop"
                 if currently_on:
                     desk.unlink(missing_ok=True)
                 else:
@@ -4660,19 +5165,21 @@ class MainWindow(QMainWindow):
             self._autostart_btn.setText("◉  AUTO-START: ON")
             self._autostart_btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: #001a08; color: {C.GREEN};
+                    background: #041d12; color: {C.GREEN};
                     border: 1px solid {C.GREEN_D}; border-radius: 3px;
+                    text-align: left; padding: 0 8px;
                 }}
-                QPushButton:hover {{ background: #002010; }}
+                QPushButton:hover {{ background: #072b1c; }}
             """)
         else:
             self._autostart_btn.setText("◉  AUTO-START: OFF")
             self._autostart_btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: transparent; color: {C.TEXT_DIM};
+                    background: transparent; color: {C.TEXT_MED};
                     border: 1px solid {C.BORDER}; border-radius: 3px;
+                    text-align: left; padding: 0 8px;
                 }}
-                QPushButton:hover {{ color: {C.TEXT}; border: 1px solid {C.BORDER_B}; }}
+                QPushButton:hover {{ color: {C.PRI}; border: 1px solid {C.BORDER_B}; }}
             """)
 
     def _toggle_brief(self):
@@ -4695,7 +5202,7 @@ class MainWindow(QMainWindow):
                         "awake": bool(s.get("awake"))}
             except Exception:
                 pass
-        # Before JarvisLive has wired its callback (drawer built at startup).
+        # Before JerryLive has wired its callback (drawer built at startup).
         ready, enabled = False, False
         try:
             from core.wake_word import is_ready
@@ -4776,7 +5283,7 @@ class MainWindow(QMainWindow):
                               else "◉  HUD: REACTOR CORE")
         self._hud_btn.setStyleSheet(style)
         self._hud_btn.setToolTip(
-            "An animated head that speaks your words and shows what JARVIS is "
+            "An animated head that speaks your words and shows what JERRY is "
             "doing. Tap to switch to the reactor core."
             if face else
             "A reactor core that turns with the state and moves with your voice. "
@@ -4797,6 +5304,42 @@ class MainWindow(QMainWindow):
         self._log.append_log(
             "SYS: HUD switched to the animated face." if want == "face"
             else "SYS: HUD switched to the reactor core.")
+
+    def _refresh_effects_btn(self):
+        if not hasattr(self, "_effects_btn"):
+            return
+        on = bool(getattr(self, "_reduced_effects", False))
+        self._effects_btn.setText(f"✨  EFFECTS: {'REDUCED' if on else 'FULL'}")
+        self._effects_btn.setToolTip(
+            "Reduced effects lowers glow and animation overhead for lower-end hardware."
+        )
+        col = Theme.GOLD if on else Theme.GREEN
+        self._effects_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: #040d1e; color: {col};
+                border: 1px solid {col}; border-radius: 3px;
+                text-align: left; padding: 0 8px;
+            }}
+            QPushButton:hover {{ background: #0b1830; }}
+        """)
+
+    def _toggle_reduced_effects(self):
+        from memory.config_manager import save_reduced_effects
+        on = not bool(getattr(self, "_reduced_effects", False))
+        self._reduced_effects = on
+        save_reduced_effects(on)
+        self.hud.set_reduced_effects(on)
+        if hasattr(self, "_header_banner"):
+            self._header_banner.set_reduced_effects(on)
+        for card_name in ("_mon_card", "_info_card", "_status_card",
+                          "_log_card", "_up_card", "_cmd_card"):
+            c = getattr(self, card_name, None)
+            if c is not None and hasattr(c, "set_reduced_effects"):
+                c.set_reduced_effects(on)
+        for bar in getattr(self, "_metric_bars", []):
+            bar.set_reduced_effects(on)
+        self._refresh_effects_btn()
+        self._log.append_log(f"SYS: Visual effects set to {'reduced' if on else 'full'}.")
 
     def _toggle_ptt(self):
         from memory.config_manager import (get_push_to_talk_enabled,
@@ -4879,7 +5422,7 @@ class MainWindow(QMainWindow):
                 self._wake_dl_sig.emit(ok, msg)
             threading.Thread(target=_work, daemon=True).start()
             return
-        # Already downloaded → just flip enabled/disabled through JarvisLive.
+        # Already downloaded → just flip enabled/disabled through JerryLive.
         if self.on_wake_toggle:
             try:
                 self.on_wake_toggle(not st["enabled"])
@@ -4931,7 +5474,7 @@ class MainWindow(QMainWindow):
             self._customize_overlay.hide()
         cw = self.centralWidget()
         ov = CustomizeOverlay(
-            cfg.get("assistant_name", "JARVIS") or "JARVIS",
+            cfg.get("assistant_name", "Jerry") or "Jerry",
             cfg.get("user_name", ""),
             cfg.get("ui_color", "") or DEFAULT_UI_COLOR,
             cfg.get("voice_name", ""),
@@ -4958,14 +5501,13 @@ class MainWindow(QMainWindow):
     def _apply_name_update(self, name: str, user_name: str, ui_color: str = "",
                            voice: str = ""):
         """Update all name/theme-dependent UI elements and persist to config."""
-        self._assistant_name = name.strip() or "JARVIS"
+        self._assistant_name = name.strip() or "Jerry"
         display = self._assistant_name.upper()
-        self.setWindowTitle(f"{display} — {APP_CREATOR}")
+        self.setWindowTitle(f"{display} — {self._owner_name}")
         self._title_lbl.setText(display)
-        if display in ("JARVIS", "J.A.R.V.I.S"):
-            self._sub_lbl.setText("Just A Rather Very Intelligent System")
-        else:
-            self._sub_lbl.setText("Personal AI Assistant")
+        if hasattr(self, "_header_banner") and hasattr(self._header_banner, "set_assistant_name"):
+            self._header_banner.set_assistant_name(display)
+        self._sub_lbl.setText("Your Personal AI Assistant")
         self._log._ai_name_lc = self._assistant_name.lower()
         self.hud._assistant_name = display
 
@@ -5035,6 +5577,257 @@ class MainWindow(QMainWindow):
         ov = MemoryOverlay(parent=self.centralWidget())
         self._centre_overlay(ov)
         self._memory_overlay = ov
+
+    def _open_intelligence_panel(self):
+        self._quick_drawer.hide()
+        self._drawer_btn.setChecked(False)
+        if IntelligenceOverlay is None:
+            self._log.append_log("ERR: Intelligence dashboard module unavailable.")
+            return
+        try:
+            from intelligence.engine import get_intelligence
+            intel = get_intelligence()
+        except Exception as e:
+            self._log.append_log(f"ERR: Intelligence engine init failed — {e}")
+            return
+        ov = IntelligenceOverlay(intel, on_log=self._log.append_log, parent=self.centralWidget())
+        self._centre_overlay(ov)
+        self._intelligence_overlay = ov
+
+    def _open_windows_skills_panel(self):
+        self._quick_drawer.hide()
+        self._drawer_btn.setChecked(False)
+        if WindowsSkillsOverlay is None:
+            self._log.append_log("ERR: Windows Skills dashboard module unavailable.")
+            return
+        try:
+            from windows_skills.orchestrator import get_windows_skills
+            ws = get_windows_skills()
+        except Exception as e:
+            self._log.append_log(f"ERR: Windows Skills init failed — {e}")
+            return
+        ov = WindowsSkillsOverlay(ws, on_log=self._log.append_log, parent=self.centralWidget())
+        self._centre_overlay(ov)
+        self._windows_skills_overlay = ov
+
+    def _open_launch_wake_panel(self):
+        self._quick_drawer.hide()
+        self._drawer_btn.setChecked(False)
+        if LaunchWakeOverlay is None:
+            self._log.append_log("ERR: Launch & Voice Wake settings module unavailable.")
+            return
+        ov = LaunchWakeOverlay(
+            config_path=API_FILE,
+            assistant_name=self._assistant_name,
+            wake_engine=self._wake_engine,
+            on_log=self._log.append_log,
+            parent=self.centralWidget(),
+        )
+        ov.config_applied.connect(self._on_launch_wake_applied)
+        self._centre_overlay(ov)
+        self._launch_wake_overlay = ov
+
+    def _on_launch_wake_applied(self, cfg: dict):
+        self._launch_wake_cfg = dict(cfg)
+        self._update_tray_tooltip()
+
+    def _init_system_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        ico_path = CONFIG_DIR / "jerry.ico"
+        icon = QIcon(str(ico_path)) if ico_path.is_file() else self.windowIcon()
+        tray = QSystemTrayIcon(icon, self)
+        menu = QMenu()
+        menu.setStyleSheet(f"""
+            QMenu {{ background: {Theme.OBSIDIAN}; color: {Theme.TEXT_PRIMARY};
+                     border: 1px solid {Theme.CRIMSON}; padding: 4px; }}
+            QMenu::item {{ padding: 6px 18px; }}
+            QMenu::item:selected {{ background: rgba(229, 9, 36, 95); }}
+        """)
+        act_open = QAction("Open Full Screen", menu)
+        act_open.triggered.connect(self.activate_fullscreen)
+        menu.addAction(act_open)
+
+        self._tray_act_pause = QAction("Pause Voice Wake", menu)
+        self._tray_act_pause.triggered.connect(self._toggle_tray_wake_pause)
+        menu.addAction(self._tray_act_pause)
+
+        act_mute = QAction("Mute Microphone [F4]", menu)
+        act_mute.triggered.connect(self._toggle_mute)
+        menu.addAction(act_mute)
+
+        act_set = QAction("Settings — Launch & Voice Wake", menu)
+        act_set.triggered.connect(lambda: (self.activate_fullscreen(), self._open_launch_wake_panel()))
+        menu.addAction(act_set)
+
+        menu.addSeparator()
+        act_quit = QAction("Quit Completely", menu)
+        act_quit.triggered.connect(self.quit_completely)
+        menu.addAction(act_quit)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self._tray = tray
+        self._update_tray_tooltip()
+
+    def _update_tray_tooltip(self):
+        if self._tray is None:
+            return
+        w_st = self._wake_engine.status if self._wake_engine else "Wake off"
+        m_st = "Muted" if self._muted else w_st
+        self._tray.setToolTip(f"{self._assistant_name} — {m_st}")
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.activate_fullscreen()
+
+    def _toggle_tray_wake_pause(self):
+        if self._wake_engine is None:
+            return
+        paused = not self._wake_engine._paused
+        self._wake_engine.set_paused(paused)
+        self._tray_act_pause.setText("Resume Voice Wake" if paused else "Pause Voice Wake")
+        self._update_tray_tooltip()
+
+    def activate_fullscreen(self):
+        self.showFullScreen()
+        self.raise_()
+        self.activateWindow()
+        # Save last monitor cleanly
+        try:
+            scr = self.screen()
+            if scr and save_launch_wake_config:
+                save_launch_wake_config(API_FILE, {"last_screen_name": scr.name()})
+        except Exception:
+            pass
+
+    def handle_ipc_activation(self, action: str):
+        if action == "settings":
+            self.activate_fullscreen()
+            self._open_launch_wake_panel()
+        elif action == "background":
+            self.hide()
+        else:
+            self.activate_fullscreen()
+
+    def _on_custom_wake_signal(self, ev):
+        # Thread-safe queued Qt signal onto main thread
+        self._custom_wake_sig.emit(ev)
+
+    def _handle_custom_wake(self, ev):
+        if self._muted:
+            return
+        # Optional chime (gated so it can never self-trigger)
+        if self._launch_wake_cfg.get("wake_chime", True) and os.name == "nt":
+            try:
+                import winsound
+                if self._wake_engine:
+                    self._wake_engine.set_speaking_gate(True)
+                winsound.MessageBeep(winsound.MB_OK)
+                QTimer.singleShot(450, lambda: self._wake_engine and self._wake_engine.set_speaking_gate(False))
+            except Exception:
+                pass
+        self.activate_fullscreen()
+        self._apply_state("LISTENING")
+        if ev.command and self.on_text_command:
+            self._log.append_log(f"You: {ev.command}")
+            threading.Thread(target=self.on_text_command, args=(ev.command,), daemon=True).start()
+
+    def _on_custom_wake_status(self, st: str):
+        self._custom_wake_status_sig.emit(str(st))
+
+    def quit_completely(self):
+        """Authoritative full exit: stops capture, clears buffers, hides tray."""
+        self._force_quit = True
+        if self._wake_engine is not None:
+            self._wake_engine.disable_immediately()
+            self._wake_engine.clear_audio_buffer()
+        if self._tray is not None:
+            self._tray.hide()
+            self._tray = None
+        if hasattr(self, "_clock_tmr"):
+            self._clock_tmr.stop()
+        if hasattr(self, "_metric_tmr"):
+            self._metric_tmr.stop()
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def closeEvent(self, event):
+        keep = bool((self._launch_wake_cfg or {}).get("keep_in_tray_on_close", False))
+        if keep and not self._force_quit and self._tray is not None:
+            event.ignore()
+            self.hide()
+            self._tray.showMessage(
+                self._assistant_name,
+                "Running in system tray. Double-click the tray icon to reopen, or right-click to Quit Completely.",
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
+            )
+            return
+        if self._wake_engine is not None:
+            self._wake_engine.disable_immediately()
+            self._wake_engine.clear_audio_buffer()
+        if self._tray is not None:
+            self._tray.hide()
+        super().closeEvent(event)
+
+    def _on_feedback_action(self, key: str):
+        try:
+            from intelligence.engine import get_intelligence
+            from PyQt6.QtWidgets import QInputDialog
+            intel = get_intelligence()
+        except Exception as e:
+            self._log.append_log(f"ERR: Feedback unavailable — {e}")
+            return
+
+        if key in ("thumbs_up", "thumbs_down"):
+            res = intel.give_feedback(key)
+            if res.get("reward", {}).get("recorded"):
+                self._log.append_log(
+                    f"OK: Feedback '{key}' recorded ({res['reward']['raw_value']:+.0f})."
+                )
+            else:
+                self._log.append_log(f"SYS: Feedback skipped ({res.get('reason', 'none')}).")
+        elif key == "correct":
+            txt, ok = QInputDialog.getText(self, "Correct Response", "What should JERRY remember or do differently?")
+            if ok and txt.strip():
+                r = intel.corrections.record_correction(
+                    original_request=intel.memory.short_term.last_user_message,
+                    original_output=intel.memory.short_term.last_assistant_response,
+                    user_feedback=txt.strip(),
+                    scope="global",
+                )
+                self._log.append_log(
+                    f"OK: Correction saved ({r.get('error_category', 'general')})."
+                    if r.get("stored") else f"SYS: Correction skipped ({r.get('reason')})."
+                )
+        elif key == "remember":
+            default_txt = intel.memory.short_term.last_assistant_response[:160] or intel.memory.short_term.last_user_message[:160]
+            txt, ok = QInputDialog.getText(self, "Remember Permanently", "Fact/preference to save:", text=default_txt)
+            if ok and txt.strip():
+                r = intel.memory.save_memory(
+                    txt.strip(), category="notes", importance=0.88,
+                    confirmed=True, pinned=True, explicit_user_request=True,
+                )
+                self._log.append_log(
+                    "OK: Memory saved permanently." if r.get("saved") else f"WARN: Not saved ({r.get('reason')})."
+                )
+        elif key == "forget":
+            txt, ok = QInputDialog.getText(self, "Forget Memory", "Keyword or topic to forget:")
+            if ok and txt.strip():
+                n = intel.memory.forget_matching(txt.strip())
+                self._log.append_log(f"SYS: Removed {n} matching memor{'y' if n == 1 else 'ies'}.")
+        elif key == "regenerate":
+            last_req = intel.memory.short_term.last_user_message
+            intel.give_feedback("regenerate")
+            if last_req and self.on_text_command:
+                self._log.append_log("SYS: Regenerating last request...")
+                threading.Thread(target=self.on_text_command, args=(last_req,), daemon=True).start()
+            else:
+                self._log.append_log("SYS: No previous request to regenerate.")
 
     # ── Irreversible-action confirmation ─────────────────────────────────────
 
@@ -5128,6 +5921,9 @@ class MainWindow(QMainWindow):
     def _toggle_mute(self):
         self._muted = not self._muted
         self.hud.muted = self._muted
+        if getattr(self, "_wake_engine", None) is not None:
+            self._wake_engine.set_muted(self._muted)
+        self._update_tray_tooltip()
         self._style_mute_btn()
         if self._muted:
             self._apply_state("MUTED")
@@ -5138,21 +5934,36 @@ class MainWindow(QMainWindow):
 
     def _style_mute_btn(self):
         if self._muted:
-            self._mute_btn.setText("🔇  MICROPHONE MUTED")
+            self._mute_btn.setText("🔇  MIC MUTED")
             self._mute_btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: #140006; color: {C.MUTED_C};
-                    border: 1px solid {C.MUTED_C}; border-radius: 3px;
+                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                        stop:0 rgba(78, 12, 26, 235), stop:1 rgba(34, 6, 14, 240));
+                    color: {Theme.ELECTRIC_RED};
+                    border: 1.4px solid {Theme.ELECTRIC_RED};
+                    border-radius: 6px; padding: 0 6px;
                 }}
+                QPushButton:hover {{
+                    background: rgba(120, 16, 34, 240); border-color: #FF7882;
+                }}
+                QPushButton:pressed {{ background: {Theme.CRIMSON}; color: {Theme.TEXT_PRIMARY}; }}
             """)
         else:
-            self._mute_btn.setText("🎙  MICROPHONE ACTIVE")
+            self._mute_btn.setText("🎙  MIC ACTIVE")
             self._mute_btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: #00140a; color: {C.GREEN};
-                    border: 1px solid {C.GREEN}; border-radius: 3px;
+                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                        stop:0 rgba(8, 72, 52, 235), stop:1 rgba(4, 38, 28, 240));
+                    color: {Theme.GREEN};
+                    border: 1.4px solid {Theme.GREEN};
+                    border-radius: 6px; padding: 0 6px;
                 }}
-                QPushButton:hover {{ background: #001f10; }}
+                QPushButton:hover {{
+                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                        stop:0 rgba(14, 108, 76, 240), stop:1 rgba(8, 56, 42, 245));
+                    border-color: #6BFFCC;
+                }}
+                QPushButton:pressed {{ background: {Theme.GREEN}; color: {Theme.OBSIDIAN}; }}
             """)
 
     def _send(self):
@@ -5199,7 +6010,7 @@ class MainWindow(QMainWindow):
             self._overlay.hide()
             self._overlay = None
         self._apply_state("LISTENING")
-        self._assistant_name = _read_full_config().get("assistant_name", "JARVIS") or "JARVIS"
+        self._assistant_name = _read_full_config().get("assistant_name", "Jerry") or "Jerry"
         self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
 
 
@@ -5212,13 +6023,26 @@ class _RootShim:
         pass
 
 
-class JarvisUI:
-    def __init__(self, face_path: str, size=None):
+class JerryUI:
+    def __init__(self, face_path: str, size=None,
+                 fullscreen: bool = False, background: bool = False,
+                 open_settings: bool = False):
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
+        self._app.setQuitOnLastWindowClosed(False)
+        _ico = CONFIG_DIR / "jerry.ico"
+        if _ico.is_file():
+            self._app.setWindowIcon(QIcon(str(_ico)))
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
-        self._win.show()
+        if background and self._win._tray is not None:
+            self._win.hide()
+        elif fullscreen:
+            self._win.activate_fullscreen()
+        else:
+            self._win.show()
+        if open_settings:
+            QTimer.singleShot(250, self._win._open_launch_wake_panel)
 
     @property
     def muted(self) -> bool:
@@ -5334,8 +6158,7 @@ class JarvisUI:
     def glance(self, dx: float, dy: float, hold: float = 1.1) -> None:
         """Ask the avatar to look somewhere for a moment (see HoloAvatar.glance)."""
         try:
-            if self._avatar is not None:
-                self._avatar.glance(dx, dy, hold)
+            self._win.hud.glance(dx, dy, hold)
         except Exception:
             pass
 
@@ -5357,7 +6180,7 @@ class JarvisUI:
 
     def push_visemes(self, frames, hop: float, at: float) -> None:
         """Thread-safe: post a schedule of (level, openness, width) mouth frames
-        for JARVIS's own speech. `at` is the wall-clock time the batch begins to
+        for JERRY's own speech. `at` is the wall-clock time the batch begins to
         sound, not the time of the call. See HudCanvas.push_visemes()."""
         try:
             self._win.hud.push_visemes(frames, hop, at)
@@ -5386,7 +6209,7 @@ class JarvisUI:
 
         `grade(question, given)` decides each answer — the plugin supplies it so
         the marking rules live with the questions rather than being duplicated
-        here. Returning None from it means "JARVIS should judge this one", which
+        here. Returning None from it means "JERRY should judge this one", which
         is how open answers and near-miss gap-fills are handled.
 
         Returns immediately: the user answers at their own pace and the finished

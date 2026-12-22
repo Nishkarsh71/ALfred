@@ -1,9 +1,9 @@
-# J.A.R.V.I.S.
+# Jerry
 
 A desktop voice assistant built with Python, PyQt6, and Google Gemini. This guide
 covers installing and running the project on a new Windows, macOS, or Linux PC.
 
-Created by **Sajal Srivastava**.
+Owned by **DIMISI TECHNOLOGIES PVT LTD**.
 
 ## What you need
 
@@ -68,7 +68,7 @@ to create the virtual environment (for example, `python3.11 -m venv .venv`).
 
 ## First launch and API key
 
-On first launch, J.A.R.V.I.S. opens an initialization screen:
+On first launch, Jerry opens an initialization screen:
 
 1. Paste your Gemini API key.
 2. Check the detected operating system and select the correct one.
@@ -102,7 +102,7 @@ Use the same Python environment that you used to run `setup.py`.
 
 - **Microphone and audio:** Allow microphone access in your operating system's
   privacy settings, connect a working input and output device, and select the
-  devices in J.A.R.V.I.S. settings if needed.
+  devices in Jerry settings if needed.
 - **Windows:** Some desktop-control features require Windows permissions and
   may behave differently depending on the application being controlled.
 - **macOS:** Grant microphone, accessibility, or screen-recording permissions
@@ -119,7 +119,7 @@ Use the same Python environment that you used to run `setup.py`.
 
 ## Developer tools
 
-- **Windows and installer dialogs:** Ask J.A.R.V.I.S. to list or focus open
+- **Windows and installer dialogs:** Ask Jerry to list or focus open
   windows. On Windows, it can inspect named UI controls in a dialog and click a
   selected button. Actions labeled **Install**, **Uninstall**, **Delete**,
   **Remove**, **Allow**, **Accept**, **Agree**, **Purchase**, or **Buy** require
@@ -137,7 +137,7 @@ Use the same Python environment that you used to run `setup.py`.
   Test runs require on-screen confirmation. Install VS Code and make its `code`
   command available (Windows installations are also searched in their standard
   locations).
-- **Custom voice workflows:** Ask J.A.R.V.I.S. to save a workflow name, spoken
+- **Custom voice workflows:** Ask Jerry to save a workflow name, spoken
   trigger phrase, project path, and one supported action: open a VS Code
   workspace/file, list project files, check Git status, run confirmed tests, or
   produce an architecture report. For example: “Create a workflow named
@@ -148,7 +148,7 @@ Use the same Python environment that you used to run `setup.py`.
   kept in the ignored `config/custom_voice_workflows.json`.
 - **Local memory and language matching:** Memory retrieval uses local token
   normalization and BM25 ranking; it does not train a model or download one.
-  J.A.R.V.I.S. saves a personal fact only when you explicitly ask it to
+  Jerry saves a personal fact only when you explicitly ask it to
   remember/save it. Saved memory stays in a local ignored file, but the
   assistant may include relevant saved facts in a Gemini request to personalize
   its response.
@@ -163,7 +163,7 @@ conversation context needed to answer a request is sent to Google's Gemini API.
 The new architecture checks, design-file summaries, local memory ranking, and
 window-control metadata do not upload project or design-file contents. The
 existing `screen_find`/`screen_click` actions send a screenshot to Gemini when
-you explicitly ask J.A.R.V.I.S. to locate a screen element.
+you explicitly ask Jerry to locate a screen element.
 
 ## Running it later
 

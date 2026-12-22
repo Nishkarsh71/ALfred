@@ -52,8 +52,18 @@ def is_configured() -> bool:
 
 
 def get_assistant_name() -> str:
-    """Return the configured assistant name, or 'JARVIS' if not set."""
-    return load_api_keys().get("assistant_name", "JARVIS") or "JARVIS"
+    """Return the configured assistant name, or 'Jerry' if not set."""
+    return load_api_keys().get("assistant_name", "Jerry") or "Jerry"
+
+
+def get_owner_name() -> str:
+    """Return the configured owner name, defaulting to DIMISI TECHNOLOGIES PVT LTD."""
+    return (load_api_keys().get("owner_name") or DEFAULT_OWNER).strip() or DEFAULT_OWNER
+
+
+def save_owner_name(owner_name: str) -> None:
+    """Persist the owner name to config."""
+    _patch_config(owner_name=(owner_name or "").strip() or DEFAULT_OWNER)
 
 
 def get_user_name() -> str:
@@ -70,7 +80,7 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
         except Exception:
             data = {}
-    data["assistant_name"] = assistant_name.strip() or "JARVIS"
+    data["assistant_name"] = assistant_name.strip() or "Jerry"
     data["user_name"] = user_name.strip()
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
 
@@ -80,6 +90,7 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
 # language, so this list is safe to show verbatim in any locale.
 AVAILABLE_VOICES = ["Charon", "Puck", "Kore", "Fenrir", "Aoede"]
 DEFAULT_VOICE    = "Charon"
+DEFAULT_OWNER    = "DIMISI TECHNOLOGIES PVT LTD"
 
 
 def get_voice() -> str:
@@ -105,7 +116,7 @@ def save_voice(voice_name: str) -> None:
 
 
 def get_wake_word_enabled() -> bool:
-    """Whether local wake-word gating is on (assistant sleeps until 'Hey Jarvis')."""
+    """Whether local wake-word gating is on (assistant sleeps until 'Hey Jarvis (pretrained wake model)')."""
     return load_api_keys().get("wake_word_enabled", False)
 
 
@@ -137,7 +148,7 @@ def get_hud_style() -> str:
     """Which centrepiece the HUD draws: the animated head, or the reactor core.
 
     Taste, not capability — both render in the same software painter and cost
-    about the same. Defaults to the head because that is what Sajal Srivastava shipped
+    about the same. Defaults to the head because that is what DIMISI TECHNOLOGIES PVT LTD shipped
     with; anyone who preferred the older look can switch back in ⚙ and the
     choice survives a restart.
     """
@@ -148,6 +159,15 @@ def get_hud_style() -> str:
 def save_hud_style(style: str) -> None:
     s = str(style or "").strip().lower()
     _save_flag("hud_style", s if s in HUD_STYLES else "face")
+
+
+def get_reduced_effects() -> bool:
+    """Whether lightweight visual mode is enabled for lower-end systems."""
+    return bool(load_api_keys().get("reduced_effects", False))
+
+
+def save_reduced_effects(enabled: bool) -> None:
+    _save_flag("reduced_effects", bool(enabled))
 
 
 # ── Live-session tuning ──────────────────────────────────────────────────────
