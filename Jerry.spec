@@ -24,13 +24,16 @@ datas = [
     (str(ROOT / "actions"), "actions"),
     (str(ROOT / "plugins"), "plugins"),
     (str(ROOT / "dashboard" / "static"), "dashboard/static"),
+    (str(ROOT / "extensions"), "extensions"),
 ] + vosk_datas
 
 hiddenimports = list(set(
     [
         "ui", "ui_theme", "ui_widgets", "ui_intelligence",
-        "ui_windows_skills", "ui_wake_settings",
+        "ui_windows_skills", "ui_wake_settings", "ui_audio_intelligence",
         "core.desktop_lifecycle", "core.custom_wake",
+        "core.smart_switcher", "core.chrome_bridge", "core.native_host",
+        "core.audio_intelligence", "pyaudiowpatch",
         "core.action_loader", "core.plugin_loader",
         "core.audio_devices", "core.avatar", "core.avatar_mesh",
         "core.confirm", "core.echo", "core.gemini", "core.hotkey",

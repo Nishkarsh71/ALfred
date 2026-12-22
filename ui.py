@@ -3248,6 +3248,9 @@ class MainWindow(QMainWindow):
     _review_sig     = pyqtSignal(str, str, object, object)  # document review payload
     _custom_wake_sig = pyqtSignal(object)                   # WakeEvent from worker thread
     _custom_wake_status_sig = pyqtSignal(str)               # wake engine status text
+    _audio_caption_sig = pyqtSignal(object)                 # TranscriptSegment
+    _audio_suggestion_sig = pyqtSignal(object)              # ReplySuggestion
+    _cancel_focus_sig = pyqtSignal()                        # Cancel pending focus steal
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -3275,8 +3278,12 @@ class MainWindow(QMainWindow):
         if _ico_path.is_file():
             self.setWindowIcon(QIcon(str(_ico_path)))
         self._force_quit = False
+        self._cancel_focus_pending = False
         self._custom_wake_sig.connect(self._handle_custom_wake)
         self._custom_wake_status_sig.connect(lambda _st: self._update_tray_tooltip())
+        self._audio_caption_sig.connect(self._on_audio_caption_ui)
+        self._audio_suggestion_sig.connect(self._on_audio_suggestion_ui)
+        self._cancel_focus_sig.connect(self._cancel_pending_focus)
         self._wake_engine = CustomWakeEngine(
             on_wake=self._on_custom_wake_signal,
             on_status=self._on_custom_wake_status,
@@ -3284,6 +3291,34 @@ class MainWindow(QMainWindow):
         self._launch_wake_cfg = (
             load_launch_wake_config(API_FILE) if load_launch_wake_config else {}
         )
+        # Smart Application Switcher + Chrome Companion Bridge + Live Audio Intelligence
+        self._smart_switcher = None
+        self._chrome_bridge = None
+        self._audio_intel = None
+        self._suggestion_toast = None
+        self._audio_overlay = None
+        try:
+            from core.audio_intelligence import AudioStreamSource, get_audio_intelligence
+            from core.chrome_bridge import get_chrome_bridge
+            from core.smart_switcher import get_smart_switcher
+            from ui_audio_intelligence import PrivateSuggestionToast
+
+            self._chrome_bridge = get_chrome_bridge()
+            self._chrome_bridge.start()
+            self._smart_switcher = get_smart_switcher()
+            self._smart_switcher.chrome_bridge = self._chrome_bridge
+            self._smart_switcher.on_switched_away = lambda _h: self._cancel_focus_sig.emit()
+            self._smart_switcher.tracker.start_win_event_hook()
+
+            self._audio_intel = get_audio_intelligence()
+            self._audio_intel._on_caption = lambda seg: self._audio_caption_sig.emit(seg)
+            self._audio_intel._on_suggestion = lambda sug: self._audio_suggestion_sig.emit(sug)
+            self._chrome_bridge.set_meet_pcm_callback(
+                lambda raw, _meta: self._audio_intel.ingest_pcm(AudioStreamSource.MEET_TAB, raw, 16000, 1)
+            )
+            self._suggestion_toast = PrivateSuggestionToast()
+        except Exception as _ai_e:
+            print(f"[AudioIntel/Switcher] init skipped: {_ai_e}")
         self.setMinimumSize(_MIN_W, _MIN_H)
         screen = QApplication.primaryScreen().availableGeometry()
         # Size comfortably to fit 1366×768–4K + 100–150% Windows scaling cleanly
@@ -4460,6 +4495,14 @@ class MainWindow(QMainWindow):
         wake_cfg_btn.setStyleSheet(_BTN_STYLE_PRI)
         wake_cfg_btn.clicked.connect(self._open_launch_wake_panel)
         lay.addWidget(wake_cfg_btn)
+
+        audio_btn = QPushButton("🎧  AUDIO SOURCES & REPLIES")
+        audio_btn.setFixedHeight(26)
+        audio_btn.setFont(QFont("Courier New", 7))
+        audio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        audio_btn.setStyleSheet(_BTN_STYLE_PRI)
+        audio_btn.clicked.connect(self._open_audio_sources_panel)
+        lay.addWidget(audio_btn)
 
         plugin_btn = QPushButton("🧩  PLUGINS")
         plugin_btn.setFixedHeight(26)
@@ -5660,6 +5703,14 @@ class MainWindow(QMainWindow):
         act_set.triggered.connect(lambda: (self.activate_fullscreen(), self._open_launch_wake_panel()))
         menu.addAction(act_set)
 
+        act_audio = QAction("Audio Sources & Replies", menu)
+        act_audio.triggered.connect(lambda: (self.activate_fullscreen(), self._open_audio_sources_panel()))
+        menu.addAction(act_audio)
+
+        act_stop_all = QAction("Stop All Listening", menu)
+        act_stop_all.triggered.connect(self._stop_all_listening)
+        menu.addAction(act_stop_all)
+
         menu.addSeparator()
         act_quit = QAction("Quit Completely", menu)
         act_quit.triggered.connect(self.quit_completely)
@@ -5690,7 +5741,55 @@ class MainWindow(QMainWindow):
         self._tray_act_pause.setText("Resume Voice Wake" if paused else "Pause Voice Wake")
         self._update_tray_tooltip()
 
+    def _open_audio_sources_panel(self):
+        self._quick_drawer.hide()
+        self._drawer_btn.setChecked(False)
+        if self._audio_overlay is not None:
+            self._centre_overlay(self._audio_overlay)
+            return
+        try:
+            from ui_audio_intelligence import AudioSourcesOverlay
+            ov = AudioSourcesOverlay(
+                engine=self._audio_intel,
+                on_log=self._log.append_log,
+                parent=self.centralWidget(),
+            )
+            self._centre_overlay(ov)
+            self._audio_overlay = ov
+        except Exception as e:
+            self._log.append_log(f"ERR: Audio Sources panel unavailable: {e}")
+
+    def _on_audio_caption_ui(self, seg):
+        if self._audio_overlay is not None and self._audio_overlay.isVisible():
+            self._audio_overlay.append_caption(seg)
+
+    def _on_audio_suggestion_ui(self, sug):
+        if self._audio_overlay is not None and self._audio_overlay.isVisible():
+            self._audio_overlay.show_draft(sug)
+        if self._suggestion_toast is not None:
+            self._suggestion_toast.show_suggestion(sug)
+
+    def _cancel_pending_focus(self):
+        self._cancel_focus_pending = True
+
+    def _stop_all_listening(self):
+        if self._audio_intel is not None:
+            self._audio_intel.stop_all()
+        if self._wake_engine is not None:
+            self._wake_engine.set_paused(True)
+        if self._suggestion_toast is not None:
+            self._suggestion_toast.hide()
+        self._update_tray_tooltip()
+        self._log.append_log("SYS: Stopped all external listening and cleared temporary context.")
+
     def activate_fullscreen(self):
+        # Snapshot the user's real foreground work window BEFORE showing JERRY!
+        if self._smart_switcher is not None:
+            try:
+                self._smart_switcher.tracker.snapshot_pre_wake()
+            except Exception:
+                pass
+        self._cancel_focus_pending = False
         self.showFullScreen()
         self.raise_()
         self.activateWindow()
@@ -5718,6 +5817,12 @@ class MainWindow(QMainWindow):
     def _handle_custom_wake(self, ev):
         if self._muted:
             return
+        # Snapshot foreground work window BEFORE showing JERRY
+        if self._smart_switcher is not None:
+            try:
+                self._smart_switcher.tracker.snapshot_pre_wake()
+            except Exception:
+                pass
         # Optional chime (gated so it can never self-trigger)
         if self._launch_wake_cfg.get("wake_chime", True) and os.name == "nt":
             try:
@@ -5728,7 +5833,10 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(450, lambda: self._wake_engine and self._wake_engine.set_speaking_gate(False))
             except Exception:
                 pass
-        self.activate_fullscreen()
+        # During an active meeting, avoid covering Meet with fullscreen dashboard!
+        meeting_active = bool(self._audio_intel and self._audio_intel.status_snapshot().get("active"))
+        if not meeting_active:
+            self.activate_fullscreen()
         self._apply_state("LISTENING")
         if ev.command and self.on_text_command:
             self._log.append_log(f"You: {ev.command}")
@@ -5740,6 +5848,14 @@ class MainWindow(QMainWindow):
     def quit_completely(self):
         """Authoritative full exit: stops capture, clears buffers, hides tray."""
         self._force_quit = True
+        if self._audio_intel is not None:
+            self._audio_intel.stop_all()
+        if self._chrome_bridge is not None:
+            self._chrome_bridge.stop()
+        if self._smart_switcher is not None:
+            self._smart_switcher.tracker.stop()
+        if self._suggestion_toast is not None:
+            self._suggestion_toast.hide()
         if self._wake_engine is not None:
             self._wake_engine.disable_immediately()
             self._wake_engine.clear_audio_buffer()
@@ -5923,6 +6039,8 @@ class MainWindow(QMainWindow):
         self.hud.muted = self._muted
         if getattr(self, "_wake_engine", None) is not None:
             self._wake_engine.set_muted(self._muted)
+        if getattr(self, "_audio_intel", None) is not None:
+            self._audio_intel.set_mic_muted(self._muted)
         self._update_tray_tooltip()
         self._style_mute_btn()
         if self._muted:

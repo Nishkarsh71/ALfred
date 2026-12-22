@@ -949,11 +949,14 @@ class JerryLive:
     def set_speaking(self, value: bool):
         with self._speaking_lock:
             self._is_speaking = value
-        # Gate custom local wake engine so assistant speech never self-triggers
+        # Gate custom local wake engine + register TTS window on audio intelligence
         try:
             _we = getattr(getattr(self.ui, "_win", None), "_wake_engine", None)
             if _we is not None:
                 _we.set_speaking_gate(bool(value))
+            _ai = getattr(getattr(self.ui, "_win", None), "_audio_intel", None)
+            if _ai is not None and value:
+                _ai.register_assistant_output(getattr(self, "_last_out_logged", ""), duration_sec=2.0)
         except Exception:
             pass
         if value:

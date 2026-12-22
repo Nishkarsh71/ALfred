@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { width: 270px; margin: 0; padding: 12px; font-family: Segoe UI, sans-serif;
+           background: #060d1f; color: #f2f5ff; }
+    h3 { margin: 0 0 6px; font-size: 13px; letter-spacing: 1px; color: #ff3040; }
+    p { margin: 0 0 10px; font-size: 11px; color: #b8c4de; line-height: 1.4; }
+    button { width: 100%; padding: 8px 10px; border-radius: 5px; border: 1px solid #00f5a0;
+             background: #0a3c2f; color: #f2f5ff; font-weight: 600; cursor: pointer; margin-bottom: 6px; }
+    button.stop { border-color: #ff3040; background: #3c0a14; }
+    #status { font-size: 11px; color: #ffb547; }
+  </style>
+</head>
+<body>
+  <h3>JERRY COMPANION</h3>
+  <p>Confirm all meeting participants allow audio assistance before listening. Audio is processed for this session only and never persisted.</p>
+  <button id="start">Listen to this Meet tab</button>
+  <button id="stop" class="stop">Stop listening</button>
+  <div id="status">Checking connection...</div>
+  <script src="popup.js"></script>
+</body>
+</html>
