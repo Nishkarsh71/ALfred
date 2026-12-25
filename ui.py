@@ -37,16 +37,27 @@ try:
     from core.avatar import HoloAvatar
 except Exception:      # pragma: no cover — HUD must never die over cosmetics
     HoloAvatar = None
+try:
+    from core.alfred_animator import AlfredStageAnimator
+except Exception:
+    AlfredStageAnimator = None
 
 from ui_theme import (
-    ASSETS_DIR, Theme, chamfer_path, draw_angular_panel, draw_corner_web,
-    draw_indian_mandala_arc, heading_font, load_bundled_fonts,
-    mono_font as _theme_mono_font, qcol as _theme_qcol,
-    ui_font as _theme_ui_font,
+    ALFRED_ASSETS_DIR, ASSETS_DIR, Theme, apply_windows_dark_titlebar,
+    chamfer_path, draw_alfred_icon, draw_angular_panel, draw_corner_web,
+    draw_indian_mandala_arc, heading_font, heading_px, load_bundled_fonts,
+    mono_font as _theme_mono_font, mono_px as _theme_mono_px,
+    qcol as _theme_qcol, ui_font as _theme_ui_font, ui_px as _theme_ui_px,
 )
 from ui_widgets import (
-    AngularCard, FooterBanner, HeaderBanner, SectionHeader,
-    SidebarHeroWidget, StartupSplash, draw_vector_icon,
+    AlfredIconButton, AlfredStatusBadge, AngularCard, FooterBanner, HeaderBanner,
+    SectionHeader, SidebarHeroWidget, SparklineMetricCard, StartupSplash,
+    draw_vector_icon,
+)
+from ui_alfred import (
+    AlfredDropZone, AlfredLogWidget,
+    FIXTURE_BADGES, FIXTURE_CLOCK, FIXTURE_DATE, FIXTURE_INFO,
+    FIXTURE_LOG_ROWS, FIXTURE_METRICS, FIXTURE_WAVE_HEIGHTS, _fmt_size,
 )
 try:
     from ui_intelligence import FeedbackBar, IntelligenceOverlay
@@ -92,12 +103,12 @@ def _read_full_config() -> dict:
 
 # Single source of truth for owner attribution displayed in the title and header.
 APP_OWNER    = "DIMISI TECHNOLOGIES PVT LTD"
-APP_PROTOCOL = "JERRY"
+APP_PROTOCOL = "ALFRED"
 
-_DEFAULT_W, _DEFAULT_H = 1280, 760
+_DEFAULT_W, _DEFAULT_H = 1628, 966
 _MIN_W,     _MIN_H     = 920, 600
-_LEFT_W  = 212
-_RIGHT_W = 332
+_LEFT_W  = 303
+_RIGHT_W = 424
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
@@ -298,7 +309,7 @@ class _SysMetrics:
                 self._update()
             except Exception:
                 pass
-            time.sleep(2.0)
+            time.sleep(1.0)
 
     def _update(self):
         cpu = psutil.cpu_percent(interval=None)
@@ -423,7 +434,7 @@ class _SysMetrics:
 _metrics = _SysMetrics()
 
 class HudCanvas(QWidget):
-    def __init__(self, face_path: str, assistant_name: str = "Jerry", parent=None):
+    def __init__(self, face_path: str, assistant_name: str = "Alfred", parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setMinimumSize(300, 300)
@@ -457,7 +468,37 @@ class HudCanvas(QWidget):
             self._avatar.reduced_effects = self._reduced_effects
         self._core_phase = 0.0
 
-        # Layered Indian twilight cityscape backdrop
+        # ALFRED static cowl artwork (cached, rescaled only on resize/DPR change)
+        self._alfred_stage_raw: QPixmap | None = None
+        self._alfred_upper_raw: QPixmap | None = None
+        _st_path = ALFRED_ASSETS_DIR / "alfred_stage.png"
+        _up_path = ALFRED_ASSETS_DIR / "alfred_stage_upper.png"
+        if _st_path.is_file():
+            _pm = QPixmap(str(_st_path))
+            if not _pm.isNull():
+                self._alfred_stage_raw = _pm
+        if _up_path.is_file():
+            _pm2 = QPixmap(str(_up_path))
+            if not _pm2.isNull():
+                self._alfred_upper_raw = _pm2
+        self._alfred_cache: QPixmap | None = None
+        self._alfred_cache_key = None
+        # Development-only deterministic fixture bar heights (None in live mode)
+        self._fixture_bars: list[float] | None = None
+        # Live 38-bar smoothed envelope for attack ~50ms / release ~170ms
+        self._wave_bars: list[float] = [2.0] * 38
+        # Real-time ALFRED stage animator (cutout lips/chin, dial arcs, Gotham clouds)
+        self._alfred_anim = AlfredStageAnimator() if AlfredStageAnimator is not None else None
+        self._mouth_open = 0.0
+        self._mouth_width = 0.0
+        self._mouth_tgt_open = 0.0
+        self._mouth_tgt_width = 0.0
+        self._speech_energy = 0.0
+        self._active_playback_id: int = 0
+        self._last_art_rect = QRectF()
+        self._header_logo_cb = None   # optional callback (state, speaking, energy, phase)
+
+        # Layered backdrop fallback
         self._bg_raw: QPixmap | None = None
         _bg_path = ASSETS_DIR / "center_bg_sky.png"
         if _bg_path.is_file():
@@ -509,31 +550,20 @@ class HudCanvas(QWidget):
         except Exception:
             pass
 
-    def push_visemes(self, frames, hop: float, at: float) -> None:
+    def push_visemes(self, frames, hop: float, at: float, playback_id: int | None = None) -> None:
         """Thread-safe: hand over a schedule of (level, openness, width) frames.
-
-        The playback thread writes up to 200 ms of audio in one go, so a single
-        averaged level would only move the mouth five times a second — enough to
-        flap, nowhere near enough to articulate. It instead posts the whole
-        slice's worth of 20 ms frames here and `_step()` plays them out against
-        the wall clock, in step with the audio going to the speakers.
-
-        `at` is the wall-clock time this batch will *begin to sound*, which the
-        caller tracks as a playback cursor. It is not the time of the call, and
-        the difference is the whole point: `stream.write` returns once the buffer
-        accepts the samples, so consecutive batches are handed over far faster
-        than they play. Anchoring each one to "now" made every batch start while
-        its predecessor was still sounding, so each schedule replaced the last
-        after a couple of frames and the mouth only ever played the opening
-        instant of every 200 ms — the reason it did not match the words.
-
-        Successive batches are therefore *appended* into one continuous
-        timeline, not swapped in. A paragraph is one schedule; the mouth stops
-        falling into a gap at every chunk boundary and having to climb back out.
-        """
+        Drops stale callbacks from older cancelled `playback_id`s."""
         try:
             if not frames:
                 return
+            if playback_id is not None:
+                pid = int(playback_id)
+                if pid < self._active_playback_id:
+                    return   # stale cancelled reply — ignore!
+                if pid > self._active_playback_id:
+                    self._active_playback_id = pid
+                    self._visemes = None
+                    self._vis_i = None
             hop = max(1e-3, float(hop))
             at = float(at)
             new = list(frames)
@@ -541,13 +571,8 @@ class HudCanvas(QWidget):
             if cur is not None:
                 old, t0, ohop = cur
                 if abs(ohop - hop) < 1e-6:
-                    # Where in the existing timeline does this batch land?
                     i = int(round((at - t0) / hop))
                     if 0 <= i <= len(old) + 1:
-                        # Continues (or slightly overlaps) what is already
-                        # queued: extend rather than restart. Drop whatever has
-                        # already been played so the list cannot grow without
-                        # bound over a long reply.
                         merged = old[:i] + new
                         played = int((time.time() - t0) / hop) - 2
                         if played > 60:
@@ -561,6 +586,30 @@ class HudCanvas(QWidget):
             self._vis_i = None
         except Exception:
             pass
+
+    def clear_visemes(self, playback_id: int | None = None) -> None:
+        """Immediately clear queued mouth poses (on Interrupt / Escape / stop)
+        so the lips return cleanly to exact rest within < 100 ms."""
+        if playback_id is not None:
+            pid = int(playback_id)
+            if pid > self._active_playback_id:
+                self._active_playback_id = pid
+        else:
+            self._active_playback_id += 1
+        self._visemes = None
+        self._vis_i = None
+        self._mouth_tgt_open = 0.0
+        self._mouth_tgt_width = 0.0
+        self._speech_energy = 0.0
+
+    def set_mouth_pose(self, openness: float, width: float = 0.0, energy: float = 0.0) -> None:
+        """Direct pose setter for deterministic testing & verification."""
+        self._mouth_open = max(0.0, min(1.0, float(openness)))
+        self._mouth_width = max(-1.0, min(1.0, float(width)))
+        self._mouth_tgt_open = self._mouth_open
+        self._mouth_tgt_width = self._mouth_width
+        self._speech_energy = max(0.0, min(1.0, float(energy)))
+        self.update()
 
     def set_audio_level(self, level: float) -> None:
         """Thread-safe entry point for the audio threads. Stores the louder of
@@ -582,6 +631,31 @@ class HudCanvas(QWidget):
         if self._avatar is not None:
             self._avatar.reduced_effects = self._reduced_effects
         self.update()
+
+    def set_fixture_waveform(self, heights: list[int] | None) -> None:
+        """Development-only: freeze the 38 waveform bars to deterministic heights."""
+        self._fixture_bars = [float(h) for h in heights] if heights is not None else None
+        self.update()
+
+    def _get_alfred_stage_pixmap(self, target_w: int, target_h: int, use_full: bool) -> QPixmap | None:
+        src = self._alfred_stage_raw if (use_full and self._alfred_stage_raw is not None) else self._alfred_upper_raw
+        if src is None:
+            src = self._alfred_stage_raw
+        if src is None:
+            return None
+        dpr = float(self.devicePixelRatioF()) if hasattr(self, "devicePixelRatioF") else 1.0
+        key = (target_w, target_h, use_full, round(dpr, 2))
+        if self._alfred_cache is None or self._alfred_cache_key != key:
+            pm = src.scaled(
+                max(1, int(round(target_w * dpr))),
+                max(1, int(round(target_h * dpr))),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            pm.setDevicePixelRatio(dpr)
+            self._alfred_cache = pm
+            self._alfred_cache_key = key
+        return self._alfred_cache
 
     def _get_bg_pixmap(self, W: int, H: int) -> QPixmap | None:
         if self._bg_raw is None:
@@ -653,14 +727,51 @@ class HudCanvas(QWidget):
         self._amp_disp += (self._live_amp - self._amp_disp) * 0.45
         amp = self._amp_disp
 
-        # The avatar animates off the very same smoothed level the waveform
-        # uses — one audio source, so the mouth can never drift out of sync.
         dt = now - self._step_t
         self._step_t = now
-        # Integrated, not derived from absolute time: multiplying wall-clock by
-        # a rate that changes with state jumps the rings the instant JERRY
-        # starts talking. Same lesson the head's sway taught.
-        self._core_phase += min(0.10, max(0.0, dt))
+        dt_clamped = min(0.10, max(0.0, dt))
+        self._core_phase += dt_clamped
+
+        # ── ALFRED mechanical lip/jaw articulation ───────────────────────────
+        # STRICTLY driven by played output audio/visemes while speaking & unmuted.
+        # Microphone capture during LISTENING NEVER moves ALFRED's lips!
+        if self.speaking and not self.muted and sched is not None and v_level is not None:
+            self._mouth_tgt_open = max(0.0, min(1.0, float(v_open or 0.0)))
+            self._mouth_tgt_width = max(-1.0, min(1.0, float(v_wide or 0.0)))
+            self._speech_energy = max(0.0, min(1.0, float(v_level)))
+        elif self._fixture_bars is None:
+            # Close mouth promptly on pause, silent gap, Interrupt, or mute (<100 ms)
+            self._mouth_tgt_open = 0.0
+            self._mouth_tgt_width = 0.0
+            self._speech_energy *= 0.72
+
+        if self._fixture_bars is None:
+            # Fast ~30 ms attack, smooth ~80 ms release so M/B/P closures read cleanly
+            k_open = 0.48 if self._mouth_tgt_open > self._mouth_open else 0.30
+            self._mouth_open += (self._mouth_tgt_open - self._mouth_open) * k_open
+            self._mouth_width += (self._mouth_tgt_width - self._mouth_width) * 0.34
+            if self._mouth_open < 0.008 and self._mouth_tgt_open == 0.0:
+                self._mouth_open = 0.0
+            if abs(self._mouth_width) < 0.015 and self._mouth_tgt_width == 0.0:
+                self._mouth_width = 0.0
+
+            # Continuous dial arcs + seamless Gotham cloud drift (never resets phase)
+            if self._alfred_anim is not None:
+                self._alfred_anim.step(
+                    dt_clamped, state=self.state, speaking=self.speaking,
+                    muted=self.muted, reduced_effects=self._reduced_effects,
+                )
+
+            # Subtle dynamic lighting on the header Batman emblem
+            if self._header_logo_cb is not None and self._paint_tick % 2 == 0:
+                try:
+                    self._header_logo_cb(
+                        self.state, self.speaking,
+                        self._speech_energy if self.speaking else amp,
+                        self._core_phase,
+                    )
+                except Exception:
+                    pass
 
         if self._avatar is not None and self.hud_style == "face":
             self._avatar.step(dt, amp, speaking=self.speaking,
@@ -695,6 +806,35 @@ class HudCanvas(QWidget):
             self._scale += (self._tgt_scale - self._scale) * sp
             self._halo  += (self._tgt_halo  - self._halo)  * sp
 
+        # Update 38-bar voice waveform with ~50 ms attack / ~170 ms release
+        if self._fixture_bars is None:
+            st_u = str(self.state or "READY").upper()
+            n_bars = len(self._wave_bars)
+            mid = (n_bars - 1) / 2.0
+            for i in range(n_bars):
+                dist = abs(i - mid) / max(1.0, mid)
+                env = max(0.06, (1.0 - dist) ** 1.35)
+                if self.muted or st_u in ("OFFLINE", "READY", "ONLINE", "INITIALISING", "SLEEPING"):
+                    tgt = 2.0 if (self.muted or st_u == "OFFLINE") else (2.0 + 2.5 * env * abs(math.sin(self._core_phase * 1.4 + i * 0.45)))
+                elif self.speaking:
+                    sh = 0.35 + 0.65 * abs(math.sin(self._core_phase * 8.5 + i * 0.58))
+                    # Subtle left/center/right harmonic grouping matching target energy
+                    grp = 1.0 if dist < 0.25 else (0.62 if i < mid else 0.48)
+                    tgt = 2.0 + max(0.18, amp) * 46.0 * env * grp * sh
+                elif st_u == "LISTENING":
+                    sh = 0.35 + 0.65 * abs(math.sin(self._core_phase * 5.2 + i * 0.52))
+                    tgt = 2.0 + amp * 42.0 * env * sh + (3.0 * env * sh if amp < 0.04 else 0.0)
+                else:  # THINKING / PROCESSING
+                    sh = 0.4 + 0.6 * abs(math.sin(self._core_phase * 2.8 + i * 0.34))
+                    tgt = 2.0 + 10.0 * env * sh
+                tgt = max(2.0, min(48.0, tgt))
+                cur_b = self._wave_bars[i]
+                # Asymmetric envelope: fast attack (~50 ms), smooth release (~170 ms)
+                coeff = 0.34 if tgt > cur_b else 0.11
+                if self._reduced_effects:
+                    coeff = 0.25
+                self._wave_bars[i] = cur_b + (tgt - cur_b) * coeff
+
         self._blink_tick += 1
         if self._blink_tick >= 38:
             self._blink = not self._blink
@@ -703,21 +843,17 @@ class HudCanvas(QWidget):
         else:
             _blinked = False
 
-        # Repaint throttling — advancing the animation state above is cheap at
-        # 60 Hz, but the paint is heavy. Active (speaking, audio, thinking) runs
-        # at ~30 Hz, which is the frame rate animation has used for talking
-        # characters forever and is indistinguishable here; idle drops to ~20 Hz
-        # so a sleeping HUD stops pinning a CPU core. The visuals stay smooth
-        # either way because the animation state keeps stepping at 60 Hz.
+        # Cap redraws near 30 fps (every 2nd 16ms tick); pause work when minimized/hidden
         self._paint_tick = (self._paint_tick + 1) % 6
         active = (self.speaking or amp > 0.02
-                  or self.state in ("THINKING", "PROCESSING"))
-        if _blinked or (self._paint_tick % 2 == 0 if active
-                        else self._paint_tick % 3 == 0):
-            # Nothing is on screen when the window is hidden or minimised, so
-            # rendering the avatar into it is pure waste — and this app is meant
-            # to sit running all day. The animation state above keeps stepping,
-            # so it picks up mid-motion instead of snapping when you come back.
+                  or self._mouth_open > 0.01
+                  or self.state in ("THINKING", "PROCESSING", "LISTENING"))
+        # Always keep smooth ~30 fps when stage atmosphere/arcs are active (unless minimized/reduced)
+        if self._fixture_bars is None and (
+            _blinked
+            or (self._paint_tick % 2 == 0 if (active or not self._reduced_effects)
+                else self._paint_tick % 3 == 0)
+        ):
             if self._on_screen():
                 self.update()
 
@@ -880,7 +1016,7 @@ class HudCanvas(QWidget):
         p.drawEllipse(QRectF(cx - inner, cy - inner, inner * 2, inner * 2))
 
         # 9. The name, sized from the string rather than from the radius alone:
-        #    "Jerry" and a name someone renamed to "MAX" are very
+        #    "Alfred" and a name someone renamed to "MAX" are very
         #    different widths, and a fixed fraction of r spills one of them past
         #    the ring it is supposed to sit inside.
         name = self._assistant_name or ""
@@ -900,183 +1036,209 @@ class HudCanvas(QWidget):
         if not p.isActive():
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        W, H = self.width(), self.height()
-        cx, cy = W / 2.0, H / 2.0
+        W, H = float(self.width()), float(self.height())
+        cx = W / 2.0
 
-        # 1. Deep midnight navy base + twilight Indian cityscape parallax backdrop
-        p.fillRect(self.rect(), qcol(Theme.NAVY_DEEP))
-        bg_pm = self._get_bg_pixmap(W, H)
-        if bg_pm is not None:
-            yaw_off = 0.0
-            if self._avatar is not None and not self._reduced_effects:
-                yaw_off = -self._avatar._yaw * 18.0
-            pad_x = (bg_pm.width() - W) / 2.0
-            src_x = max(0, min(bg_pm.width() - W, int(pad_x + yaw_off)))
-            p.drawPixmap(0, 0, bg_pm, src_x, 0, W, H)
-        else:
-            _gkey = (W, H, C.PRI_GHO)
-            if self._grid_cache is None or self._grid_key != _gkey:
-                self._grid_cache = self._make_grid(W, H)
-                self._grid_key = _gkey
-            p.drawPixmap(0, 0, self._grid_cache)
+        # 1. Pure window black base
+        p.fillRect(self.rect(), qcol(Theme.BG_WINDOW))
 
-        # Keep center deep dark midnight navy so holographic cyan avatar & HUD pop
-        vig = QRadialGradient(cx, H * 0.42, max(W, H) * 0.56)
-        vig.setColorAt(0.00, qcol("#030B1B", 168))
-        vig.setColorAt(0.50, qcol("#030B1B", 98))
-        vig.setColorAt(1.00, qcol("#02050D", 145))
-        p.fillRect(self.rect(), vig)
+        # 2. Central stage artwork vs optional fallback modes
+        # At reference size (899 x 825):
+        #   - upper art [305, 92, 897, 720] occupies y=1..721 inside viewport
+        #   - pill sits at [351, 723, 212, 37] (window [655, 814, 212, 37])
+        #   - waveform midline sits at y=783 (window y=874), spanning 38 bars x=240..666
+        pill_h = 37.0
+        bottom_voice_zone = max(92.0, min(114.0, H * 0.132))
+        pill_y = H - bottom_voice_zone + 7.0
+        wave_cy = pill_y + pill_h + 23.0
+        if wave_cy + 26.0 > H:
+            wave_cy = H - 28.0
+            pill_y = wave_cy - 23.0 - pill_h
 
-        # Delicate corner spiderweb overlays
-        if not self._reduced_effects:
-            web_col = qcol("#A5B8D8", 30)
-            w_rad = min(W, H) * 0.24
-            draw_corner_web(p, QPointF(0, 0), w_rad, 4, 82, web_col, spokes=6, rings=5)
-            draw_corner_web(p, QPointF(W, 0), w_rad, 94, 82, web_col, spokes=6, rings=5)
+        # Slight optical centering shift matching reference hero panel
+        art_stage_h = max(120.0, pill_y - 2.0)
 
-        # Subtle HUD scanline texture (very gentle, never distracting)
-        if not self._reduced_effects:
-            p.setPen(QPen(qcol(C.PRI, 6), 1))
-            for y_line in range(0, H, 6):
-                p.drawLine(0, y_line, W, y_line)
+        if self.hud_style == "face" and (self._alfred_stage_raw is not None or self._alfred_upper_raw is not None):
+            # At reference proportion, draw full 897x823 artwork so lower fog strips blend
+            # naturally behind the pill & waveform without any seam or baked marks.
+            aspect_full = 897.0 / 823.0
+            aspect_cur = W / max(1.0, H)
+            art_rect = QRectF()
+            if abs(aspect_cur - aspect_full) < 0.22 and self._alfred_stage_raw is not None:
+                pm = self._get_alfred_stage_pixmap(int(round(W - 2.0)), int(round(H - 2.0)), use_full=True)
+                if pm is not None:
+                    dpr = pm.devicePixelRatio() or 1.0
+                    dw = pm.width() / dpr
+                    dh = pm.height() / dpr
+                    dx = (W - dw) / 2.0
+                    dy = max(0.0, (H - dh) * 0.5)
+                    art_rect = QRectF(dx, dy, dw, dh)
+                    p.drawPixmap(QPointF(dx, dy), pm)
+            else:
+                pm = self._get_alfred_stage_pixmap(int(round(W - 2.0)), int(round(art_stage_h)), use_full=False)
+                if pm is not None:
+                    dpr = pm.devicePixelRatio() or 1.0
+                    dw = pm.width() / dpr
+                    dh = pm.height() / dpr
+                    dx = (W - dw) / 2.0
+                    dy = max(0.0, art_stage_h - dh)
+                    # Map full 897x823 logical art_rect for shared rig coordinates!
+                    full_dh = dh * (823.0 / 720.0)
+                    art_rect = QRectF(dx, dy, dw, full_dh)
+                    p.drawPixmap(QPointF(dx, dy), pm)
+                    # Restrained dark gradient blending bottom edge cleanly into voice strip
+                    fade = QLinearGradient(0, dy + dh - 36.0, 0, dy + dh + 2.0)
+                    fade.setColorAt(0.0, qcol(Theme.BG_WINDOW, 0))
+                    fade.setColorAt(1.0, qcol(Theme.BG_WINDOW, 235))
+                    p.fillRect(QRectF(0, dy + dh - 36.0, W, 38.0), fade)
 
-        # 2. Central AI avatar (occupies ~75–80% of panel height with clean crown margin)
-        _status_area_h = max(92.0, H * 0.145)
-        _sy_status = H - _status_area_h
-        if self._avatar is not None and self.hud_style == "face":
-            _band_t = max(24.0, H * 0.044)
-            _band_h = max(80.0, _sy_status - _band_t - 6.0)
+            # Live ALFRED atmospheric & mechanical facial layers (shared art_rect transform)
+            if self._alfred_anim is not None and art_rect.width() > 40 and art_rect.height() > 40:
+                self._last_art_rect = art_rect
+                # Keep fixture preview strictly crisp when static reference bars are frozen
+                fx_reduced = self._reduced_effects or (self._fixture_bars is not None)
+                if not fx_reduced:
+                    self._alfred_anim.paint_atmosphere_and_arcs(
+                        p, art_rect, state=self.state, speaking=self.speaking,
+                        muted=self.muted, energy=self._speech_energy,
+                        reduced_effects=False,
+                    )
+                    self._alfred_anim.paint_facial_illumination(
+                        p, art_rect, energy=self._speech_energy if self.speaking else 0.0,
+                        reduced_effects=False,
+                    )
+                # Real-time mechanical lip & hexagonal chin plate articulation
+                # (draws ZERO pixels at rest -> untouched original reference face!)
+                self._alfred_anim.paint_mouth_and_jaw(
+                    p, art_rect, openness=self._mouth_open, width=self._mouth_width,
+                )
+
+            # Subtle dark horizontal edge vignettes when stage is wider than artwork
+            vig_w = max(0.0, (W - 910.0) * 0.5)
+            if vig_w > 12.0:
+                lv = QLinearGradient(0, 0, vig_w + 48.0, 0)
+                lv.setColorAt(0.0, qcol(Theme.BG_WINDOW, 255))
+                lv.setColorAt(1.0, qcol(Theme.BG_WINDOW, 0))
+                p.fillRect(QRectF(0, 0, vig_w + 48.0, H), lv)
+                rv = QLinearGradient(W, 0, W - vig_w - 48.0, 0)
+                rv.setColorAt(0.0, qcol(Theme.BG_WINDOW, 255))
+                rv.setColorAt(1.0, qcol(Theme.BG_WINDOW, 0))
+                p.fillRect(QRectF(W - vig_w - 48.0, 0, vig_w + 48.0, H), rv)
+
+        elif self._avatar is not None and self.hud_style == "mesh":
+            _band_t = max(20.0, H * 0.04)
+            _band_h = max(80.0, pill_y - _band_t - 6.0)
             _r_head = min(W * 0.235, _band_h * 0.340)
             _head_cy = _band_t + _band_h * 0.475
-
-            if self.muted:
-                _main = qcol("#8F4054")
-                _acc = qcol(C.MUTED_C)
-            else:
-                _main = qcol(C.PRI)
-                if self.speaking:
-                    _acc = qcol(C.ACC)
-                elif self.state in ("THINKING", "PROCESSING"):
-                    _acc = qcol(C.ACC2)
-                elif self.state == "LISTENING":
-                    _acc = qcol(C.PRI)
-                else:
-                    _acc = qcol(C.PRI)
-            self._avatar.paint(p, cx, _head_cy, _r_head, _main, _acc, qcol(Theme.NAVY_DEEP))
+            _main = qcol(Theme.INTR_BORDER if self.muted else Theme.GOLD_RAIL)
+            _acc = qcol(Theme.BRASS if not self.speaking else Theme.WAVE_HI)
+            self._avatar.paint(p, cx, _head_cy, _r_head, _main, _acc, qcol(Theme.BG_WINDOW))
         else:
             _band_t = 12.0
-            _band_h = max(80.0, _sy_status - 12.0 - _band_t)
+            _band_h = max(80.0, pill_y - 12.0 - _band_t)
             _r = min(W * 0.44, _band_h / 2.0)
             self._paint_core(p, cx, _band_t + _band_h / 2.0, _r, W, _band_h)
 
-        # 3. Glowing pill-shaped status indicator directly under the avatar
-        sy = _sy_status + 6.0
-        st_upper = str(self.state or "ONLINE").upper()
+        # 3. Four fine gold L corner brackets (33 px arms, 19 px inset from viewport)
+        inset = 19.0
+        arm = 33.0
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(qcol(Theme.DIVIDER_MAIN, 215), 1.15))
+        # Top-left
+        p.drawLine(QPointF(inset, inset), QPointF(inset + arm, inset))
+        p.drawLine(QPointF(inset, inset), QPointF(inset, inset + arm))
+        # Top-right
+        p.drawLine(QPointF(W - inset, inset), QPointF(W - inset - arm, inset))
+        p.drawLine(QPointF(W - inset, inset), QPointF(W - inset, inset + arm))
+        # Bottom-left
+        p.drawLine(QPointF(inset, H - inset), QPointF(inset + arm, H - inset))
+        p.drawLine(QPointF(inset, H - inset), QPointF(inset, H - inset - arm))
+        # Bottom-right
+        p.drawLine(QPointF(W - inset, H - inset), QPointF(W - inset - arm, H - inset))
+        p.drawLine(QPointF(W - inset, H - inset), QPointF(W - inset, H - inset - arm))
+
+        # 4. Live Status Pill (reference [655, 814, 212, 37], centered near x=761)
+        st_upper = str(self.state or "READY").upper()
         if self.muted:
-            txt, col, mic_on = "MUTED", qcol(Theme.ELECTRIC_RED), False
+            txt, border_col, dot_col, txt_col = "MUTED", qcol(Theme.INTR_BORDER), qcol(Theme.INTR_BORDER), qcol(Theme.HEADING_IVORY)
             dot_fill = True
-        elif self.speaking:
-            txt, col, mic_on = "SPEAKING", qcol(Theme.SAFFRON), True
+        elif self.speaking or self._fixture_bars is not None:
+            txt, border_col, dot_col, txt_col = "SPEAKING", qcol(Theme.BRASS), qcol(Theme.GOLD_RAIL), qcol(Theme.HEADING_IVORY)
             dot_fill = True
         elif st_upper in ("THINKING", "PROCESSING"):
-            txt, col, mic_on = st_upper, qcol(Theme.GOLD), False
+            txt, border_col, dot_col, txt_col = "THINKING", qcol(Theme.BRASS), qcol(Theme.GOLD_RAIL), qcol(Theme.HEADING_IVORY)
             dot_fill = self._blink
         elif st_upper == "LISTENING":
-            txt, col, mic_on = "LISTENING", qcol(Theme.CYAN), True
+            txt, border_col, dot_col, txt_col = "LISTENING", qcol(Theme.MIC_BORDER), qcol(Theme.MIC_BORDER), qcol(Theme.HEADING_IVORY)
             dot_fill = self._blink
         elif st_upper == "OFFLINE":
-            txt, col, mic_on = "OFFLINE", qcol(Theme.TEXT_DIM), False
+            txt, border_col, dot_col, txt_col = "OFFLINE", qcol(Theme.OUTLINE_MUTED), qcol(Theme.TEXT_MUTED), qcol(Theme.TEXT_SECONDARY)
             dot_fill = False
         else:
-            txt, col, mic_on = "ONLINE" if st_upper == "INITIALISING" else st_upper, qcol(Theme.GREEN), False
-            dot_fill = self._blink
+            lbl = "READY" if st_upper in ("INITIALISING", "ONLINE", "READY", "IDLE") else st_upper
+            txt, border_col, dot_col, txt_col = lbl, qcol(Theme.DIVIDER_MAIN), qcol(Theme.GOLD_RAIL), qcol(Theme.HEADING_IVORY)
+            dot_fill = True
 
-        _sf = heading_font(10, bold=True, letter_spacing=2.4)
-        p.setFont(_sf)
-        _tw = p.fontMetrics().horizontalAdvance(txt)
-        _pill_w = max(168.0, _tw + 62.0)
-        _pill_h = 31.0
-        _pill_r = QRectF(cx - _pill_w / 2.0, sy, _pill_w, _pill_h)
+        sf = heading_px(13.5, bold=True, letter_spacing=3.6)
+        p.setFont(sf)
+        tw = p.fontMetrics().horizontalAdvance(txt)
+        pill_w = max(212.0, tw + 74.0)
+        pill_cx = cx + (7.0 if W >= 860 else 0.0)
+        pill_r = QRectF(pill_cx - pill_w / 2.0, pill_y, pill_w, pill_h)
 
-        # Soft outer glow around pill
-        if not self._reduced_effects:
-            pg = QRadialGradient(cx, sy + _pill_h / 2.0, _pill_w * 0.65)
-            pg.setColorAt(0.0, qcol(col.name(), 68))
-            pg.setColorAt(1.0, qcol(col.name(), 0))
+        # Dark pill fill + fine amber outline (18.5 px radius)
+        p.setBrush(QBrush(qcol("#0B0C0E", 238)))
+        p.setPen(QPen(border_col, 1.25))
+        p.drawRoundedRect(pill_r, pill_h / 2.0, pill_h / 2.0)
+
+        # Small glowing gold indicator dot near left side of pill
+        ix = pill_r.left() + 31.0
+        iy = pill_r.center().y()
+        if dot_fill:
+            if not self._reduced_effects:
+                glow = QRadialGradient(ix, iy, 9.5)
+                glow.setColorAt(0.0, qcol(dot_col.name(), 120))
+                glow.setColorAt(1.0, qcol(dot_col.name(), 0))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(glow))
+                p.drawEllipse(QPointF(ix, iy), 9.5, 9.5)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(pg))
-            p.drawEllipse(QPointF(cx, sy + _pill_h / 2.0), _pill_w * 0.65, _pill_h * 1.15)
-
-        _pill_bg = QLinearGradient(_pill_r.left(), _pill_r.top(), _pill_r.left(), _pill_r.bottom())
-        _pill_bg.setColorAt(0.0, qcol(col.name(), 48))
-        _pill_bg.setColorAt(1.0, qcol(Theme.OBSIDIAN, 222))
-        p.setBrush(QBrush(_pill_bg))
-        p.setPen(QPen(qcol(col.name(), 220), 1.45))
-        p.drawRoundedRect(_pill_r, _pill_h / 2.0, _pill_h / 2.0)
-
-        # Mini mic / status icon inside pill left side
-        _ix = _pill_r.left() + 21.0
-        _iy = _pill_r.center().y()
-        if mic_on:
-            p.setPen(QPen(col, 1.4))
-            p.setBrush(QBrush(qcol(col.name(), 190)))
-            p.drawRoundedRect(QRectF(_ix - 3.2, _iy - 6.8, 6.4, 9.2), 3.0, 3.0)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawArc(QRectF(_ix - 5.8, _iy - 3.8, 11.6, 8.8), 180 * 16, 180 * 16)
-            p.drawLine(QPointF(_ix, _iy + 5.0), QPointF(_ix, _iy + 7.5))
-        elif dot_fill:
-            p.setBrush(QBrush(qcol(col.name(), 70)))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.drawEllipse(QPointF(_ix, _iy), 7.0, 7.0)
-            p.setBrush(QBrush(col))
-            p.drawEllipse(QPointF(_ix, _iy), 3.6, 3.6)
+            p.setBrush(QBrush(dot_col))
+            p.drawEllipse(QPointF(ix, iy), 4.8, 4.8)
         else:
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(col, 1.4))
-            p.drawEllipse(QPointF(_ix, _iy), 3.8, 3.8)
+            p.setPen(QPen(dot_col, 1.3))
+            p.drawEllipse(QPointF(ix, iy), 4.2, 4.2)
 
-        p.setPen(QPen(qcol(Theme.TEXT_PRIMARY) if self.speaking else col, 1))
-        p.drawText(QRectF(_pill_r.left() + 30.0, sy, _pill_w - 40.0, _pill_h),
+        p.setPen(QPen(txt_col, 1))
+        p.drawText(QRectF(pill_r.left() + 44.0, pill_y, pill_w - 58.0, pill_h),
                    Qt.AlignmentFlag.AlignCenter, txt)
 
-        # 4. Dynamic golden-orange rounded-pill frequency waveform directly below pill
-        wy = sy + _pill_h + 23.0
-        N = 45 if W >= 560 else 33
-        bw = 4.6
-        gap = 3.8
-        total_w = N * bw + (N - 1) * gap
-        wx0 = (W - total_w) / 2.0
-        amp = self._amp_disp
-        mid = (N - 1) / 2.0
-        max_bar = 30.0
+        # 5. Exact 38-bar rounded gold waveform (x=544..970 at ref -> 426 px wide, ~11.4 px pitch)
+        bars = self._fixture_bars if self._fixture_bars is not None else self._wave_bars
+        n_bars = len(bars)
+        pitch = min(11.4, max(6.5, (W - 64.0) / max(1, n_bars)))
+        bw = min(5.4, max(3.2, pitch * 0.48))
+        total_w = (n_bars - 1) * pitch + bw
+        wx0 = cx - total_w / 2.0 + (4.0 if W >= 860 else 0.0)
 
         p.setPen(Qt.PenStyle.NoPen)
-        for i in range(N):
-            dist = abs(i - mid) / max(1.0, mid)
-            env = max(0.08, (1.0 - dist) ** 1.05)
+        for i, h_raw in enumerate(bars):
+            hgt = max(2.0, min(48.0, float(h_raw)))
             if self.muted:
-                hgt = 3.6
-                cl = qcol(Theme.ELECTRIC_RED, 110)
+                col = qcol(Theme.INTR_BORDER, 150)
+            elif st_upper == "OFFLINE":
+                col = qcol(Theme.OUTLINE_MUTED, 140)
+            elif hgt >= 34.0:
+                col = qcol(Theme.WAVE_HI, 255)
+            elif hgt >= 18.0:
+                col = qcol(Theme.WAVE_GOLD, 248)
             else:
-                shimmer = 0.48 + 0.52 * abs(math.sin(self._tick * 0.16 + i * 0.58))
-                wave_idle = 3.5 + (14.0 if self.speaking else 6.0) * env * shimmer
-                hgt = max(3.6, min(max_bar, wave_idle + amp * 26.0 * env * shimmer))
-                if self.speaking:
-                    # Golden-orange reactive waveform matching reference
-                    cl = qcol(Theme.GOLD if dist < 0.35 else Theme.SAFFRON,
-                              int(155 + 100 * min(1.0, hgt / max_bar)))
-                elif st_upper == "LISTENING":
-                    cl = qcol(Theme.CYAN if amp > 0.04 else Theme.ROYAL_BLUE,
-                              int(135 + 115 * min(1.0, hgt / max_bar)))
-                elif st_upper in ("THINKING", "PROCESSING"):
-                    cl = qcol(Theme.GOLD if i % 2 == 0 else Theme.CYAN,
-                              int(135 + 110 * env))
-                else:
-                    cl = qcol(Theme.SAFFRON if dist < 0.45 else Theme.CYAN_DIM,
-                              int(120 + 100 * env))
-            p.setBrush(QBrush(cl))
-            by = wy - hgt / 2.0
-            p.drawRoundedRect(QRectF(wx0 + i * (bw + gap), by, bw, hgt), bw / 2.0, bw / 2.0)
+                col = qcol(Theme.GOLD_RAIL, int(190 + 55 * min(1.0, hgt / 18.0)))
+            bx = wx0 + i * pitch
+            by = wave_cy - hgt / 2.0
+            p.setBrush(QBrush(col))
+            p.drawRoundedRect(QRectF(bx, by, bw, hgt), bw / 2.0, bw / 2.0)
 
         p.end()
 
@@ -1245,7 +1407,7 @@ class LogWidget(QTextEdit):
         self._text    = ""
         self._pos     = 0
         self._tag     = "sys"
-        self._ai_name_lc = "jerry"
+        self._ai_name_lc = "alfred"
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
         self._sig.connect(self._enqueue)
@@ -1269,7 +1431,7 @@ class LogWidget(QTextEdit):
         _ai_pfx = f"{self._ai_name_lc}:"
         if tl.startswith("you:"):
             self._tag = "you"
-        elif tl.startswith(_ai_pfx) or tl.startswith("jerry:"):
+        elif tl.startswith(_ai_pfx) or tl.startswith("alfred:"):
             self._tag = "ai"
         elif tl.startswith(("file:", "ok:", "success:")):
             self._tag = "ok"
@@ -1426,7 +1588,7 @@ class FileDropZone(QWidget):
 
     def _browse(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select a file for JERRY", str(Path.home()),
+            self, "Select a file for ALFRED", str(Path.home()),
             "All Files (*.*);;"
             "Images (*.jpg *.jpeg *.png *.gif *.webp *.bmp *.svg);;"
             "Documents (*.pdf *.docx *.txt *.md *.pptx);;"
@@ -1715,7 +1877,7 @@ class SetupOverlay(QWidget):
             return w
 
         layout.addWidget(_lbl("◈  INITIALISATION REQUIRED", 13, True))
-        layout.addWidget(_lbl("Configure Jerry before first boot.", 9, color=C.PRI_DIM))
+        layout.addWidget(_lbl("Configure Alfred before first boot.", 9, color=C.PRI_DIM))
         layout.addSpacing(6)
 
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
@@ -1911,7 +2073,7 @@ class CustomizeOverlay(QWidget):
     saved = pyqtSignal(str, str, str, str)   # assistant_name, user_name, ui_color, voice
     _OW, _OH = 400, 588
 
-    def __init__(self, assistant_name="Jerry", user_name="",
+    def __init__(self, assistant_name="Alfred", user_name="",
                  ui_color=DEFAULT_UI_COLOR, voice="", parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -2117,7 +2279,7 @@ class CustomizeOverlay(QWidget):
         self.hide()
 
     def _save(self):
-        name = self._name_input.text().strip() or "Jerry"
+        name = self._name_input.text().strip() or "Alfred"
         user = self._user_input.text().strip()
         self.saved.emit(name, user, self._sel_color or DEFAULT_UI_COLOR, self._sel_voice)
         self.hide()
@@ -2337,11 +2499,11 @@ class ConfirmBanner(_HudOverlay):
 
 
 class AudioDeviceOverlay(_HudOverlay):
-    """Choose which microphone JERRY listens to and which speakers it uses.
+    """Choose which microphone ALFRED listens to and which speakers it uses.
 
     Both audio streams used to open with no `device=` at all, so they always
     took the OS default — which on Windows moves by itself the moment a headset
-    is plugged in. 'JERRY can't hear me' is usually 'JERRY is listening to the
+    is plugged in. 'ALFRED can't hear me' is usually 'ALFRED is listening to the
     webcam'."""
 
     picked = pyqtSignal()      # emitted after Apply, when something changed
@@ -2409,10 +2571,10 @@ class AudioDeviceOverlay(_HudOverlay):
             lay.addWidget(box)
             return box
 
-        self._in_box  = _row("MICROPHONE — what JERRY hears you with",
+        self._in_box  = _row("MICROPHONE — what ALFRED hears you with",
                              "input", get_input_device())
         lay.addSpacing(4)
-        self._out_box = _row("SPEAKERS — what JERRY talks through",
+        self._out_box = _row("SPEAKERS — what ALFRED talks through",
                              "output", get_output_device())
 
         note = QLabel("Applying reconnects the session. Your conversation is kept.")
@@ -2466,7 +2628,7 @@ class AudioDeviceOverlay(_HudOverlay):
 
 
 class MemoryOverlay(_HudOverlay):
-    """Everything JERRY has stored about you, and when it learned it.
+    """Everything ALFRED has stored about you, and when it learned it.
 
     Memory used to be a 2200-character store that deleted its oldest entries
     when full and mentioned it only on stdout. The cap is gone; this panel is
@@ -2560,7 +2722,7 @@ class MemoryOverlay(_HudOverlay):
 
         from memory.memory_manager import all_entries_for_ui
 
-        hdr = QLabel("🧠  WHAT JERRY REMEMBERS")
+        hdr = QLabel("🧠  WHAT ALFRED REMEMBERS")
         hdr.setFont(QFont("Courier New", 12, QFont.Weight.Bold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         self._lay.addWidget(hdr)
@@ -2662,7 +2824,7 @@ class MemoryOverlay(_HudOverlay):
 
 
 class ClipboardPanel(QWidget):
-    """Floating panel shown when text is copied — offers quick Jerry actions."""
+    """Floating panel shown when text is copied — offers quick Alfred actions."""
 
     action_requested = pyqtSignal(str)
     _W, _H = 326, 112
@@ -3194,7 +3356,7 @@ class RemoteKeyOverlay(QWidget):
         self._qr_label.setStyleSheet(
             "color: #00ff88; background: #001a0d; border-radius: 10px;"
         )
-        self._timer_lbl.setText("Phone connected — JERRY ready")
+        self._timer_lbl.setText("Phone connected — ALFRED ready")
         self._timer_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
 
     def _refresh_key(self):
@@ -3252,19 +3414,28 @@ class MainWindow(QMainWindow):
     _audio_suggestion_sig = pyqtSignal(object)              # ReplySuggestion
     _cancel_focus_sig = pyqtSignal()                        # Cancel pending focus steal
 
-    def __init__(self, face_path: str):
+    def __init__(self, face_path: str, fixture_mode: bool = False):
         super().__init__()
         self._face_path = face_path
+        self._fixture_mode = bool(fixture_mode)
+        self._submitting = False
+        self._dark_bar_applied = False
+        self._compact_mode = False
 
+        load_bundled_fonts()
         # Load customization from config
         _cfg = _read_full_config()
-        self._assistant_name: str = (_cfg.get("assistant_name") or "Jerry").strip()
+        if self._fixture_mode:
+            self._assistant_name = "Alfred"
+        else:
+            raw_name = (_cfg.get("assistant_name") or "Alfred").strip()
+            self._assistant_name = "Alfred" if raw_name.lower() == "alfred" else raw_name
         self._owner_name: str = (_cfg.get("owner_name") or APP_OWNER).strip() or APP_OWNER
         _display = self._assistant_name.upper()
 
-        # Apply the saved UI colour BEFORE panels/stylesheets are built
+        # Apply saved UI colour only if user explicitly chose a non-legacy custom accent
         _ui_color = (_cfg.get("ui_color") or "").strip()
-        if _ui_color and _ui_color.lower() != DEFAULT_UI_COLOR:
+        if _ui_color and _ui_color.lower() not in (DEFAULT_UI_COLOR.lower(), "#00d9ff"):
             apply_ui_accent(_ui_color)
 
         try:
@@ -3274,7 +3445,9 @@ class MainWindow(QMainWindow):
             self._reduced_effects = False
 
         self.setWindowTitle(f"{_display} — {self._owner_name}")
-        _ico_path = CONFIG_DIR / "jerry.ico"
+        _ico_path = CONFIG_DIR / "alfred.ico"
+        if not _ico_path.is_file():
+            _ico_path = CONFIG_DIR / "jerry.ico"
         if _ico_path.is_file():
             self.setWindowIcon(QIcon(str(_ico_path)))
         self._force_quit = False
@@ -3321,18 +3494,21 @@ class MainWindow(QMainWindow):
             print(f"[AudioIntel/Switcher] init skipped: {_ai_e}")
         self.setMinimumSize(_MIN_W, _MIN_H)
         screen = QApplication.primaryScreen().availableGeometry()
-        # Size comfortably to fit 1366×768–4K + 100–150% Windows scaling cleanly
-        init_w = min(max(_DEFAULT_W, int(screen.width() * 0.86)), screen.width() - 24)
-        init_h = min(max(_DEFAULT_H, int(screen.height() * 0.86)), screen.height() - 24)
+        if self._fixture_mode:
+            init_w, init_h = _DEFAULT_W, _DEFAULT_H
+        else:
+            init_w = min(_DEFAULT_W, max(_MIN_W, screen.width() - 24))
+            init_h = min(_DEFAULT_H, max(_MIN_H, screen.height() - 24))
         self.resize(init_w, init_h)
         self.move(
-            screen.left() + (screen.width()  - init_w) // 2,
-            screen.top()  + (screen.height() - init_h) // 2,
+            max(0, screen.left() + (screen.width()  - init_w) // 2),
+            max(0, screen.top()  + (screen.height() - init_h) // 2),
         )
 
         self.on_text_command   = None
         self.on_remote_clicked = None   # callable: () -> (url, key) | None
-        self.on_interrupt      = None   # callable: () -> None — stop JERRY mid-speech
+        self.on_interrupt      = None   # callable: () -> None — stop ALFRED mid-speech
+        self.on_shutdown       = None   # callable: () -> None — flush memory/RL before exit
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
@@ -3349,7 +3525,7 @@ class MainWindow(QMainWindow):
         self._customize_overlay: CustomizeOverlay | None = None
 
         central = QWidget()
-        central.setStyleSheet(f"background: {Theme.OBSIDIAN};")
+        central.setStyleSheet(f"background: {Theme.BG_WINDOW};")
         self.setCentralWidget(central)
 
         root = QVBoxLayout(central)
@@ -3358,17 +3534,24 @@ class MainWindow(QMainWindow):
         self._header_banner = self._build_header()
         root.addWidget(self._header_banner)
 
+        # Flush 3-column layout separated strictly by 1 px #8A714A vertical brass rules
         body = QHBoxLayout()
-        body.setContentsMargins(6, 6, 6, 4)
-        body.setSpacing(6)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
 
-        # Responsive 3-column command-centre proportions: 16% / 58% / 26%
         self._left_panel = self._build_left_panel()
-        body.addWidget(self._left_panel, stretch=16)
+        body.addWidget(self._left_panel)
+
+        self._left_div = QFrame()
+        self._left_div.setFixedWidth(1)
+        self._left_div.setStyleSheet(f"background: {Theme.DIVIDER_MAIN}; border: none;")
+        body.addWidget(self._left_div)
 
         # Center column: HUD + resizable content panel via QSplitter
         self.hud = HudCanvas(face_path, _display)
         self.hud.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        if hasattr(self._header_banner, "set_logo_state"):
+            self.hud._header_logo_cb = self._header_banner.set_logo_state
         self._content_panel = self._build_content_panel()
         self._quiz_panel = self._build_quiz_panel()
 
@@ -3427,13 +3610,19 @@ class MainWindow(QMainWindow):
         self._center_split.setStretchFactor(0, 3)
         self._center_split.setStretchFactor(1, 1)
         self._center_split.setCollapsible(0, False)
-        body.addWidget(self._center_split, stretch=58)
+        body.addWidget(self._center_split, stretch=1)
+
+        self._right_div = QFrame()
+        self._right_div.setFixedWidth(1)
+        self._right_div.setStyleSheet(f"background: {Theme.DIVIDER_MAIN}; border: none;")
+        body.addWidget(self._right_div)
 
         self._right_panel = self._build_right_panel()
-        body.addWidget(self._right_panel, stretch=26)
+        body.addWidget(self._right_panel)
 
         root.addLayout(body, stretch=1)
-        root.addWidget(self._build_footer())
+        self._footer_banner = self._build_footer()
+        root.addWidget(self._footer_banner)
 
         # Quick-access drawer (floating overlay, built after central widget layout is done)
         self._quick_drawer = self._build_quick_drawer()
@@ -3443,14 +3632,16 @@ class MainWindow(QMainWindow):
 
         self._clock_tmr = QTimer(self)
         self._clock_tmr.timeout.connect(self._tick_clock)
-        self._clock_tmr.start(1000)
-        self._tick_clock()
-
-        # Metric update timer
         self._metric_tmr = QTimer(self)
         self._metric_tmr.timeout.connect(self._update_metrics)
-        self._metric_tmr.start(2000)
-        self._update_metrics()
+
+        if self._fixture_mode:
+            self._apply_fixture_state()
+        else:
+            self._clock_tmr.start(1000)
+            self._tick_clock()
+            self._metric_tmr.start(1000)
+            self._update_metrics()
 
         self._log_sig.connect(self._log.append_log)
         self._state_sig.connect(self._apply_state)
@@ -3477,9 +3668,12 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().dataChanged.connect(self._on_clipboard_changed)
 
         self._overlay: SetupOverlay | None = None
-        self._ready = self._check_config()
-        if not self._ready:
-            self._show_setup()
+        if self._fixture_mode:
+            self._ready = True
+        else:
+            self._ready = self._check_config()
+            if not self._ready:
+                self._show_setup()
 
         sc_mute = QShortcut(QKeySequence("F4"), self)
         sc_mute.activated.connect(self._toggle_mute)
@@ -3488,14 +3682,17 @@ class MainWindow(QMainWindow):
         sc_intr = QShortcut(QKeySequence("Escape"), self)
         sc_intr.activated.connect(self._do_interrupt)
 
-        # Subtle cinematic startup emblem sequence (skipped in reduced-effects mode)
+        # Brief obsidian-and-gold launch emblem sequence (skipped in fixture / reduced-effects)
         self._splash = None
-        if not self._reduced_effects:
+        if not self._reduced_effects and not self._fixture_mode:
             self._splash = StartupSplash(self._assistant_name, self._owner_name, central)
 
         # System tray integration
         self._tray: QSystemTrayIcon | None = None
-        self._init_system_tray()
+        if not self._fixture_mode:
+            self._init_system_tray()
+
+        self._apply_responsive_layout()
 
     def _show_camera_frame(self, img_bytes: bytes):
         """Slot — display camera preview overlay (main thread)."""
@@ -3577,9 +3774,9 @@ class MainWindow(QMainWindow):
     # Icon generation — arc-reactor style, rendered with Pillow
     # ------------------------------------------------------------------
     @staticmethod
-    def _build_jerry_icon(out_path: Path) -> bool:
+    def _build_alfred_icon(out_path: Path) -> bool:
         """
-        Render a JERRY arc-reactor icon at 4× resolution and downsample
+        Render a ALFRED arc-reactor icon at 4× resolution and downsample
         for crisp results at all sizes. Saves a multi-res .ico to out_path.
         Returns True on success.
         """
@@ -3692,7 +3889,7 @@ class MainWindow(QMainWindow):
             sc.TargetPath       = target
             sc.Arguments        = f'"{args}"'
             sc.WorkingDirectory = work_dir
-            sc.Description      = "Jerry AI Assistant"
+            sc.Description      = "Alfred AI Assistant"
             sc.IconLocation     = icon_loc
             sc.save()
             return
@@ -3707,7 +3904,7 @@ class MainWindow(QMainWindow):
             f'sc.TargetPath = "{target}"',
             f'sc.Arguments = Chr(34) & "{args}" & Chr(34)',
             f'sc.WorkingDirectory = "{work_dir}"',
-            'sc.Description = "Jerry AI Assistant"',
+            'sc.Description = "Alfred AI Assistant"',
             f'sc.IconLocation = "{icon_loc}"',
             'sc.Save',
         ])
@@ -3821,7 +4018,7 @@ class MainWindow(QMainWindow):
         # Arc-reactor icon (.ico — also exported as .png for Linux/macOS)
         ico_path = Path(__file__).resolve().parent / "config" / "jerry.ico"
         if not ico_path.exists():
-            self._build_jerry_icon(ico_path)
+            self._build_alfred_icon(ico_path)
 
         try:
             _os = platform.system()
@@ -3830,14 +4027,14 @@ class MainWindow(QMainWindow):
             if _os == "Windows":
                 pythonw  = python.parent / "pythonw.exe"
                 target   = str(pythonw if pythonw.exists() else python)
-                lnk      = str(desktop / "Jerrylnk")
+                lnk      = str(desktop / "Alfredlnk")
                 icon_loc = str(ico_path) if ico_path.exists() else f"{target},0"
                 self._create_lnk_windows(lnk, target, str(script),
                                          str(script.parent), icon_loc)
 
             # ── macOS — proper .app bundle (no Terminal window) ───────────────
             elif _os == "Darwin":
-                app     = desktop / "Jerryapp"
+                app     = desktop / "Alfredapp"
                 mac_dir = app / "Contents" / "MacOS"
                 res_dir = app / "Contents" / "Resources"
                 mac_dir.mkdir(parents=True, exist_ok=True)
@@ -3845,7 +4042,7 @@ class MainWindow(QMainWindow):
 
                 # Launcher executable (bash — runs as background process,
                 # macOS does NOT open Terminal for executables inside .app bundles)
-                launcher = mac_dir / "JERRY"
+                launcher = mac_dir / "ALFRED"
                 launcher.write_text(
                     "#!/usr/bin/env bash\n"
                     f'cd "{script.parent}"\n'
@@ -3860,10 +4057,10 @@ class MainWindow(QMainWindow):
                     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
                     '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
                     '<plist version="1.0"><dict>\n'
-                    '  <key>CFBundleExecutable</key><string>JERRY</string>\n'
+                    '  <key>CFBundleExecutable</key><string>ALFRED</string>\n'
                     '  <key>CFBundleIdentifier</key>'
                     '<string>com.jerry.assistant</string>\n'
-                    '  <key>CFBundleName</key><string>Jerry</string>\n'
+                    '  <key>CFBundleName</key><string>Alfred</string>\n'
                     '  <key>CFBundlePackageType</key><string>APPL</string>\n'
                     '  <key>CFBundleVersion</key><string>1.0</string>\n'
                     '</dict></plist>\n'
@@ -3901,10 +4098,10 @@ class MainWindow(QMainWindow):
                         png_path = ico_path  # fallback to .ico
 
                 icon_line = f"Icon={png_path}\n" if png_path.exists() else ""
-                desk = desktop / "Jerrydesktop"
+                desk = desktop / "Alfreddesktop"
                 desk.write_text(
                     "[Desktop Entry]\n"
-                    "Name=Jerry\n"
+                    "Name=Alfred\n"
                     f"Exec={python} {script}\n"
                     f"Path={script.parent}\n"
                     "Type=Application\n"
@@ -3918,14 +4115,103 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self._log.append_log(f"ERR: Shortcut failed — {e}")
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._dark_bar_applied:
+            self._dark_bar_applied = True
+            try:
+                apply_windows_dark_titlebar(int(self.winId()))
+            except Exception:
+                pass
+        self._apply_responsive_layout()
+
+    def _apply_responsive_layout(self):
+        W = max(1, self.width())
+        H = max(1, self.height())
+        # Section 2 column width formula:
+        #   left  = clamp(232, 0.1861 * W, 338) -> 303 at 1628
+        #   right = clamp(338, 0.2604 * W, 472) -> 424 at 1628
+        left_w = int(round(max(232.0, min(338.0, 0.1861 * W))))
+        right_w = int(round(max(338.0, min(472.0, 0.2604 * W))))
+        if hasattr(self, "_left_panel"):
+            self._left_panel.setFixedWidth(left_w)
+        if hasattr(self, "_right_panel"):
+            self._right_panel.setFixedWidth(right_w)
+
+        compact = H <= 800
+        if compact != self._compact_mode:
+            self._compact_mode = compact
+            if hasattr(self, "_header_banner") and hasattr(self._header_banner, "set_compact"):
+                self._header_banner.set_compact(compact)
+            if hasattr(self, "_footer_banner") and hasattr(self._footer_banner, "set_compact"):
+                self._footer_banner.set_compact(compact)
+            for bar in getattr(self, "_metric_bars", []):
+                if hasattr(bar, "set_compact"):
+                    bar.set_compact(compact)
+            if hasattr(self, "_info_card"):
+                self._info_card.setFixedHeight(78 if compact else 93)
+            for badge in getattr(self, "_status_badges", []):
+                badge.set_compact(compact)
+            if hasattr(self, "_drop_zone") and hasattr(self._drop_zone, "set_compact"):
+                self._drop_zone.set_compact(compact)
+            if hasattr(self, "_input"):
+                self._input.setFixedHeight(38 if compact else 45)
+            if hasattr(self, "_send_btn"):
+                self._send_btn.setFixedSize(38 if compact else 45, 38 if compact else 45)
+            if hasattr(self, "_interrupt_btn"):
+                self._interrupt_btn.setFixedHeight(42 if compact else 54)
+            if hasattr(self, "_mute_btn"):
+                self._mute_btn.setFixedHeight(42 if compact else 54)
+
+    def _apply_fixture_state(self):
+        """Development-only deterministic fixture matching ALFRED_Target.png."""
+        self._clock_lbl.setText(FIXTURE_CLOCK)
+        self._date_lbl.setText(FIXTURE_DATE)
+
+        for key, bar in [
+            ("CPU", self._bar_cpu),
+            ("MEM", self._bar_mem),
+            ("NET", self._bar_net),
+            ("GPU", self._bar_gpu),
+            ("TEMP", self._bar_tmp),
+        ]:
+            val_txt, series = FIXTURE_METRICS[key]
+            bar.set_fixture_series(series, val_txt, scale_max=100.0)
+
+        self._uptime_val.setText(FIXTURE_INFO["UP"])
+        self._proc_val.setText(FIXTURE_INFO["PROC"])
+        self._os_val.setText(FIXTURE_INFO["OS"])
+
+        for badge_key, badge_w in getattr(self, "_badge_map", {}).items():
+            v, c = FIXTURE_BADGES[badge_key]
+            badge_w.set_value(v, c)
+
+        self._log.load_fixture_rows(FIXTURE_LOG_ROWS)
+        self._file_hint.setText("No file loaded — drop or click above to upload")
+        self._file_hint.show()
+        self.hud.state = "SPEAKING"
+        self.hud.speaking = True
+        self.hud.muted = False
+        self.hud.set_fixture_waveform(FIXTURE_WAVE_HEIGHTS)
+        self._muted = False
+        self._style_mute_btn()
+
+    def _update_footer_labels(self):
+        if hasattr(self, "_footer_keys_lbl"):
+            mute_txt = "[F4] Unmute" if self._muted else "[F4] Mute"
+            fs_txt = "[F11] Exit Fullscreen" if self.isFullScreen() else "[F11] Fullscreen"
+            self._footer_keys_lbl.setText(f"{mute_txt}     {fs_txt}     [ESC] Interrupt")
+
     def _toggle_fullscreen(self):
         if self.isFullScreen():
             self.showNormal()
         else:
             self.showFullScreen()
+        self._update_footer_labels()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._apply_responsive_layout()
         cw = self.centralWidget()
         if self._overlay and self._overlay.isVisible():
             ow, oh = 460, 390
@@ -3968,6 +4254,8 @@ class MainWindow(QMainWindow):
             self._position_quick_drawer()
 
     def _update_metrics(self):
+        if self._fixture_mode:
+            return
         snap = _metrics.snapshot()
 
         # CPU
@@ -4007,58 +4295,54 @@ class MainWindow(QMainWindow):
             elapsed = time.time() - boot_t
             h = int(elapsed // 3600)
             m = int((elapsed % 3600) // 60)
-            self._uptime_lbl.setText(f"UP  {h:02d}:{m:02d}")
+            self._uptime_val.setText(f"{h:02d}:{m:02d}")
         except Exception:
-            self._uptime_lbl.setText("UP  --:--")
+            self._uptime_val.setText("--:--")
 
         try:
             proc_count = len(psutil.pids())
-            self._proc_lbl.setText(f"PROC  {proc_count}")
+            self._proc_val.setText(f"{proc_count}")
         except Exception:
-            self._proc_lbl.setText("PROC  --")
+            self._proc_val.setText("--")
 
 
     def _build_header(self) -> QWidget:
-        self._drawer_btn = QPushButton("⚙")
-        self._drawer_btn.setFixedSize(28, 28)
-        self._drawer_btn.setFont(_ui_font(12))
-        self._drawer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._drawer_btn = AlfredIconButton(
+            text="",
+            icon_kind="gear",
+            icon_color=Theme.TEXT_SECONDARY,
+            fill=Theme.BG_CARD,
+            border=Theme.OUTLINE_MUTED,
+            hover_fill="#181510",
+            hover_border=Theme.BRASS,
+            radius=6.0,
+            icon_size=20.0,
+        )
+        self._drawer_btn.setFixedSize(40, 39)
         self._drawer_btn.setToolTip("Settings & Controls")
-        self._drawer_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: rgba(7, 17, 36, 200); color: {Theme.TEXT_MED};
-                border: 1px solid {Theme.CRIMSON_MUTE}; border-radius: 5px;
-            }}
-            QPushButton:hover {{
-                color: {Theme.TEXT_PRIMARY}; border-color: {Theme.ELECTRIC_RED};
-                background: rgba(229, 9, 36, 50);
-            }}
-            QPushButton:checked {{
-                color: {Theme.ELECTRIC_RED}; border-color: {Theme.ELECTRIC_RED};
-                background: rgba(229, 9, 36, 70);
-            }}
-        """)
+        self._drawer_btn.setAccessibleName("Settings and controls")
         self._drawer_btn.setCheckable(True)
         self._drawer_btn.clicked.connect(self._toggle_drawer)
 
         self._clock_lbl = QLabel("00:00:00")
-        self._clock_lbl.setFont(_mono_font(18, bold=True))
+        self._clock_lbl.setFont(_theme_mono_px(23.5, bold=True))
         self._clock_lbl.setStyleSheet(
-            f"color: {Theme.TEXT_PRIMARY}; background: transparent; border: none;"
+            f"color: {Theme.HEADING_IVORY}; background: transparent; border: none;"
         )
-        self._clock_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self._clock_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._clock_lbl.setMinimumWidth(116)
 
         self._date_lbl = QLabel("")
-        self._date_lbl.setFont(_ui_font(9, bold=True))
+        self._date_lbl.setFont(_theme_ui_px(11.5, QFont.Weight.DemiBold))
         self._date_lbl.setStyleSheet(
-            f"color: {Theme.TEXT_MED}; background: transparent; border: none;"
+            f"color: {Theme.TEXT_SECONDARY}; background: transparent; border: none;"
         )
-        self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         # Kept for compatibility with _apply_name_update()
         self._title_lbl = QLabel(self._assistant_name.upper())
         self._title_lbl.hide()
-        self._sub_lbl = QLabel("Your Personal AI Assistant")
+        self._sub_lbl = QLabel("PERSONAL AI ASSISTANT")
         self._sub_lbl.hide()
 
         hdr = HeaderBanner(
@@ -4072,6 +4356,8 @@ class MainWindow(QMainWindow):
         return hdr
 
     def _tick_clock(self):
+        if self._fixture_mode:
+            return
         self._clock_lbl.setText(time.strftime("%H:%M:%S"))
         self._date_lbl.setText(time.strftime("%a, %d %b %Y"))
 
@@ -4092,236 +4378,201 @@ class MainWindow(QMainWindow):
     def _build_left_panel(self) -> QWidget:
         outer = QWidget()
         outer.setObjectName("LeftPanel")
-        outer.setMinimumWidth(196)
-        outer.setMaximumWidth(360)
-        outer.setStyleSheet("QWidget#LeftPanel { background: transparent; }")
+        outer.setMinimumWidth(232)
+        outer.setMaximumWidth(338)
+        outer.setStyleSheet(f"QWidget#LeftPanel {{ background: {Theme.BG_PANEL}; }}")
         outer_lay = QVBoxLayout(outer)
-        outer_lay.setContentsMargins(0, 0, 0, 0)
-        outer_lay.setSpacing(6)
+        outer_lay.setContentsMargins(15, 16, 15, 22)
+        outer_lay.setSpacing(8)
 
-        # Top System Monitor angular glass card
-        mon_card = AngularCard(cut=11.0, bg_alpha=214, reduced_effects=self._reduced_effects)
-        self._mon_card = mon_card
-        lay = QVBoxLayout(mon_card)
-        lay.setContentsMargins(10, 8, 10, 8)
-        lay.setSpacing(5)
+        outer_lay.addWidget(SectionHeader("SYSTEM MONITOR"))
+        outer_lay.addSpacing(4)
 
-        hdr = SectionHeader("SYSTEM MONITOR")
-        lay.addWidget(hdr)
-
-        self._bar_cpu  = MetricBar("CPU",  Theme.CYAN,         icon_kind="cpu",  warn_threshold=True)
-        self._bar_mem  = MetricBar("MEM",  Theme.SAFFRON,      icon_kind="mem",  warn_threshold=True)
-        self._bar_net  = MetricBar("NET",  Theme.GREEN,        icon_kind="net")
-        self._bar_gpu  = MetricBar("GPU",  Theme.PURPLE,       icon_kind="gpu")
-        self._bar_tmp  = MetricBar("TEMP", Theme.ELECTRIC_RED, icon_kind="temp", warn_threshold=True)
-        self._metric_bars = [self._bar_cpu, self._bar_mem, self._bar_net,
-                             self._bar_gpu, self._bar_tmp]
+        self._bar_cpu = SparklineMetricCard("CPU")
+        self._bar_mem = SparklineMetricCard("MEM")
+        self._bar_net = SparklineMetricCard("NET")
+        self._bar_gpu = SparklineMetricCard("GPU")
+        self._bar_tmp = SparklineMetricCard("TEMP")
+        self._metric_bars = [
+            self._bar_cpu, self._bar_mem, self._bar_net,
+            self._bar_gpu, self._bar_tmp,
+        ]
         for bar in self._metric_bars:
             bar.set_reduced_effects(self._reduced_effects)
-            lay.addWidget(bar)
+            outer_lay.addWidget(bar)
 
-        lay.addSpacing(2)
+        outer_lay.addSpacing(4)
 
-        # System Info panel (UP, PROC, OS)
-        info_card = AngularCard(cut=7.0, bg_alpha=225, border_color=Theme.CRIMSON_MUTE,
+        # Compact 2-column System Info panel (UP, PROC, OS) at [15, 477, 274, 93]
+        info_card = AngularCard(cut=7.0, bg_alpha=248, border_color=Theme.OUTLINE_MUTED,
                                 reduced_effects=self._reduced_effects)
+        info_card.setFixedHeight(93)
         self._info_card = info_card
         ip_lay = QVBoxLayout(info_card)
-        ip_lay.setContentsMargins(10, 7, 10, 7)
-        ip_lay.setSpacing(3)
+        ip_lay.setContentsMargins(18, 12, 14, 12)
+        ip_lay.setSpacing(6)
 
-        up_row = QHBoxLayout(); up_row.setSpacing(7)
-        up_row.addWidget(self._make_icon_badge("clock", Theme.TEXT_MED, 16))
-        self._uptime_lbl = QLabel("UP  --:--")
-        self._uptime_lbl.setFont(_mono_font(9, bold=True))
-        self._uptime_lbl.setStyleSheet(f"color: {Theme.GREEN}; background: transparent; border: none;")
-        up_row.addWidget(self._uptime_lbl, 1)
-        ip_lay.addLayout(up_row)
-
-        proc_row = QHBoxLayout(); proc_row.setSpacing(7)
-        proc_row.addSpacing(23)
-        self._proc_lbl = QLabel("PROC  --")
-        self._proc_lbl.setFont(_mono_font(9))
-        self._proc_lbl.setStyleSheet(f"color: {Theme.TEXT_PRIMARY}; background: transparent; border: none;")
-        proc_row.addWidget(self._proc_lbl, 1)
-        ip_lay.addLayout(proc_row)
-
-        os_row = QHBoxLayout(); os_row.setSpacing(7)
-        os_row.addWidget(self._make_icon_badge("os", Theme.TEXT_PRIMARY, 16))
         os_name = {"Windows": "WIN", "Darwin": "macOS", "Linux": "LINUX"}.get(_OS, _OS.upper())
-        os_lbl = QLabel(f"OS  {os_name}")
-        os_lbl.setFont(_mono_font(9, bold=True))
-        os_lbl.setStyleSheet(f"color: {Theme.GOLD}; background: transparent; border: none;")
-        os_row.addWidget(os_lbl, 1)
-        ip_lay.addLayout(os_row)
 
-        lay.addWidget(info_card)
+        def _info_row(key: str, val_text: str):
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(0)
+            kl = QLabel(key)
+            kl.setFixedWidth(66)
+            kl.setFont(heading_px(13.0, bold=False, letter_spacing=0.6))
+            kl.setStyleSheet(f"color: {Theme.TEXT_SECONDARY}; background: transparent; border: none;")
+            vl = QLabel(val_text)
+            vl.setFont(_theme_ui_px(14.0, QFont.Weight.DemiBold))
+            vl.setStyleSheet(f"color: {Theme.HEADING_IVORY}; background: transparent; border: none;")
+            row.addWidget(kl)
+            row.addWidget(vl, 1)
+            ip_lay.addLayout(row)
+            return vl
 
-        # Rooftop Indian Spider-Man artwork tucked smoothly beneath hardware monitor
-        self._hero_art = SidebarHeroWidget()
-        lay.addWidget(self._hero_art, stretch=1)
+        self._uptime_val = _info_row("UP", "--:--")
+        self._proc_val = _info_row("PROC", "--")
+        self._os_val = _info_row("OS", os_name)
 
-        outer_lay.addWidget(mon_card, stretch=1)
+        outer_lay.addWidget(info_card)
 
-        # Bottom three compact status cards (AI CORE, SECURITY, PROTOCOL)
-        status_card = AngularCard(cut=10.0, bg_alpha=218, reduced_effects=self._reduced_effects)
-        self._status_card = status_card
-        sc_lay = QVBoxLayout(status_card)
-        sc_lay.setContentsMargins(10, 7, 10, 7)
-        sc_lay.setSpacing(4)
+        # Generous empty negative space matching the ALFRED target
+        outer_lay.addStretch(1)
 
-        for idx, (icon_kind, title, val, col) in enumerate([
-            ("core",   "AI CORE",  "ACTIVE",       Theme.GREEN),
-            ("shield", "SECURITY", "CLEARED",      Theme.CYAN),
-            ("layers", "PROTOCOL", APP_PROTOCOL,   Theme.TEXT_PRIMARY),
-        ]):
-            row_w = QWidget()
-            row_w.setStyleSheet("background: transparent;")
-            cl = QHBoxLayout(row_w)
-            cl.setContentsMargins(2, 4, 2, 4)
-            cl.setSpacing(8)
-            cl.addWidget(self._make_icon_badge(icon_kind, Theme.ELECTRIC_RED, 18))
-            tl = QLabel(title)
-            tl.setFont(heading_font(8, bold=True, letter_spacing=0.8))
-            tl.setStyleSheet(f"color: {Theme.TEXT_PRIMARY}; background: transparent; border: none;")
-            vl = QLabel(val)
-            vl.setFont(_mono_font(8, bold=True))
-            vl.setStyleSheet(f"color: {col}; background: transparent; border: none;")
-            vl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            cl.addWidget(tl)
-            cl.addStretch()
-            cl.addWidget(vl)
-            sc_lay.addWidget(row_w)
+        # Bottom three outlined badges: AI CORE, SECURITY, PROTOCOL
+        # In production SECURITY shows UNKNOWN unless a verified provider exists.
+        self._badge_core = AlfredStatusBadge("AI CORE", "ACTIVE", Theme.GOLD_RAIL)
+        self._badge_sec  = AlfredStatusBadge("SECURITY", "UNKNOWN", Theme.TEXT_SECONDARY)
+        self._badge_prot = AlfredStatusBadge("PROTOCOL", APP_PROTOCOL, Theme.GOLD_RAIL)
+        self._status_badges = [self._badge_core, self._badge_sec, self._badge_prot]
+        self._badge_map = {
+            "AI CORE":  self._badge_core,
+            "SECURITY": self._badge_sec,
+            "PROTOCOL": self._badge_prot,
+        }
+        for idx, b in enumerate(self._status_badges):
+            outer_lay.addWidget(b)
             if idx < 2:
-                div = QFrame()
-                div.setFrameShape(QFrame.Shape.HLine)
-                div.setFixedHeight(1)
-                div.setStyleSheet(f"background: {Theme.CRIMSON_DARK}; border: none;")
-                sc_lay.addWidget(div)
+                outer_lay.addSpacing(3)
 
-        outer_lay.addWidget(status_card, stretch=0)
         return outer
 
     def _build_right_panel(self) -> QWidget:
         outer = QWidget()
         outer.setObjectName("RightPanel")
-        outer.setMinimumWidth(286)
-        outer.setMaximumWidth(520)
-        outer.setStyleSheet("QWidget#RightPanel { background: transparent; }")
+        outer.setMinimumWidth(338)
+        outer.setMaximumWidth(472)
+        outer.setStyleSheet(f"QWidget#RightPanel {{ background: {Theme.BG_PANEL}; }}")
         lay = QVBoxLayout(outer)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        lay.setContentsMargins(17, 16, 17, 18)
+        lay.setSpacing(7)
 
-        # ── Activity Log card (with spiderwebs + Mughal skyline silhouette) ─
-        log_card = AngularCard(cut=11.0, bg_alpha=216, webs=True,
-                               skyline_asset="log_skyline.png",
-                               reduced_effects=self._reduced_effects)
-        self._log_card = log_card
-        log_lay = QVBoxLayout(log_card)
-        log_lay.setContentsMargins(10, 8, 10, 10)
-        log_lay.setSpacing(6)
+        # ── ACTIVITY LOG section ─────────────────────────────────────────────
+        clear_btn = AlfredIconButton(
+            text="CLEAR",
+            fill=Theme.BG_CARD,
+            border=Theme.DIVIDER_MAIN,
+            hover_fill="#181510",
+            hover_border=Theme.GOLD_RAIL,
+            text_color=Theme.HEADING_IVORY,
+            radius=5.0,
+            font_px=11.0,
+            letter_spacing=1.0,
+        )
+        clear_btn.setFixedSize(66, 25)
+        clear_btn.setToolTip("Clear visible activity log (keeps persistent memory and history)")
+        clear_btn.setAccessibleName("Clear activity log")
+        lay.addWidget(SectionHeader("ACTIVITY LOG", right_widget=clear_btn))
 
-        clear_btn = QPushButton("CLEAR")
-        clear_btn.setFixedHeight(21)
-        clear_btn.setFont(heading_font(7, bold=True, letter_spacing=1.0))
-        clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        clear_btn.setToolTip("Clear activity log")
-        clear_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: rgba(20, 8, 18, 220); color: {Theme.TEXT_PRIMARY};
-                border: 1px solid {Theme.CRIMSON}; border-radius: 4px;
-                padding: 0 10px;
-            }}
-            QPushButton:hover {{
-                background: rgba(229, 9, 36, 75);
-                border-color: {Theme.ELECTRIC_RED};
-                color: {Theme.TEXT_PRIMARY};
-            }}
-        """)
-        log_lay.addWidget(SectionHeader("ACTIVITY LOG", right_widget=clear_btn))
-
-        self._log = LogWidget()
+        self._log = AlfredLogWidget()
         clear_btn.clicked.connect(self._log.clear)
-        log_lay.addWidget(self._log, stretch=1)
-        if FeedbackBar is not None:
+        lay.addWidget(self._log, stretch=1)
+
+        if FeedbackBar is not None and not self._fixture_mode:
             self._feedback_bar = FeedbackBar()
             self._feedback_bar.feedback_triggered.connect(self._on_feedback_action)
-            log_lay.addWidget(self._feedback_bar)
-        lay.addWidget(log_card, stretch=1)
+            lay.addWidget(self._feedback_bar)
 
-        # ── File Upload card ─────────────────────────────────────────────────
-        up_card = AngularCard(cut=11.0, bg_alpha=214, reduced_effects=self._reduced_effects)
-        self._up_card = up_card
-        up_lay = QVBoxLayout(up_card)
-        up_lay.setContentsMargins(10, 8, 10, 9)
-        up_lay.setSpacing(5)
+        # 1 px horizontal brass separator
+        sep1 = QFrame()
+        sep1.setFixedHeight(1)
+        sep1.setStyleSheet(f"background: {Theme.DIVIDER_MAIN}; border: none;")
+        lay.addSpacing(2)
+        lay.addWidget(sep1)
+        lay.addSpacing(4)
 
-        up_lay.addWidget(SectionHeader("FILE UPLOAD"))
-        self._drop_zone = FileDropZone()
+        # ── FILE UPLOAD section ──────────────────────────────────────────────
+        lay.addWidget(SectionHeader("FILE UPLOAD"))
+        self._drop_zone = AlfredDropZone()
         self._drop_zone.file_selected.connect(self._on_file_selected)
-        up_lay.addWidget(self._drop_zone)
+        self._drop_zone.file_rejected.connect(self._on_file_rejected)
+        self._drop_zone.file_cleared.connect(self._on_file_cleared)
+        lay.addWidget(self._drop_zone)
 
         self._file_hint = QLabel("No file loaded — drop or click above to upload")
-        self._file_hint.setFont(_ui_font(7))
-        self._file_hint.setStyleSheet(f"color: {Theme.TEXT_DIM}; background: transparent; border: none;")
+        self._file_hint.setFont(_theme_ui_px(11.5))
+        self._file_hint.setStyleSheet(f"color: {Theme.TEXT_MUTED}; background: transparent; border: none;")
         self._file_hint.setWordWrap(True)
-        self._file_hint.hide()  # shown cleanly once a file is selected
-        up_lay.addWidget(self._file_hint)
-        lay.addWidget(up_card, stretch=0)
+        lay.addWidget(self._file_hint)
 
-        # ── Command Input card ───────────────────────────────────────────────
-        cmd_card = AngularCard(cut=11.0, bg_alpha=216, reduced_effects=self._reduced_effects)
-        self._cmd_card = cmd_card
-        cmd_lay = QVBoxLayout(cmd_card)
-        cmd_lay.setContentsMargins(10, 8, 10, 10)
-        cmd_lay.setSpacing(8)
+        # 1 px horizontal brass separator
+        sep2 = QFrame()
+        sep2.setFixedHeight(1)
+        sep2.setStyleSheet(f"background: {Theme.DIVIDER_MAIN}; border: none;")
+        lay.addSpacing(2)
+        lay.addWidget(sep2)
+        lay.addSpacing(4)
 
-        cmd_lay.addWidget(SectionHeader("COMMAND INPUT"))
-        cmd_lay.addLayout(self._build_input_row())
+        # ── COMMAND INPUT section ────────────────────────────────────────────
+        lay.addWidget(SectionHeader("COMMAND INPUT"))
+        lay.addLayout(self._build_input_row())
+        lay.addSpacing(6)
 
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(7)
+        btn_row.setSpacing(12)
 
-        self._interrupt_btn = QPushButton("■  INTERRUPT [ESC]")
-        self._interrupt_btn.setFixedHeight(38)
-        self._interrupt_btn.setFont(heading_font(8, bold=True, letter_spacing=0.6))
-        self._interrupt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._interrupt_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 rgba(88, 10, 24, 235), stop:1 rgba(42, 6, 14, 240));
-                color: {Theme.TEXT_PRIMARY};
-                border: 1.4px solid {Theme.ELECTRIC_RED};
-                border-radius: 6px;
-                padding: 0 6px;
-            }}
-            QPushButton:hover {{
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 rgba(145, 16, 36, 245), stop:1 rgba(76, 10, 22, 245));
-                border-color: #FF6E7A;
-            }}
-            QPushButton:pressed {{
-                background: {Theme.CRIMSON};
-            }}
-            QPushButton:disabled {{
-                color: {Theme.TEXT_DIM}; border-color: {Theme.BORDER_SOFT};
-                background: rgba(14, 20, 34, 180);
-            }}
-        """)
+        self._interrupt_btn = AlfredIconButton(
+            text="INTERRUPT [ESC]",
+            icon_kind="stop_octagon",
+            icon_color=Theme.INTR_BORDER,
+            fill=Theme.INTR_FILL,
+            border=Theme.INTR_BORDER,
+            hover_fill="#280D0D",
+            hover_border="#FF7F66",
+            text_color=Theme.HEADING_IVORY,
+            radius=7.0,
+            icon_size=16.0,
+            font_px=12.5,
+            letter_spacing=0.9,
+        )
+        self._interrupt_btn.setFixedHeight(54)
+        self._interrupt_btn.setToolTip("Interrupt active generation or speech [ESC]")
+        self._interrupt_btn.setAccessibleName("Interrupt active response")
         self._interrupt_btn.clicked.connect(self._do_interrupt)
-        btn_row.addWidget(self._interrupt_btn, stretch=1)
+        btn_row.addWidget(self._interrupt_btn, stretch=195)
 
-        self._mute_btn = QPushButton("🎙  MIC ACTIVE")
-        self._mute_btn.setFixedHeight(38)
-        self._mute_btn.setFont(heading_font(8, bold=True, letter_spacing=0.6))
-        self._mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mute_btn = AlfredIconButton(
+            text="MIC ACTIVE",
+            icon_kind="mic_fill",
+            icon_color=Theme.WAVE_GOLD,
+            fill=Theme.MIC_FILL,
+            border=Theme.MIC_BORDER,
+            hover_fill="#182210",
+            hover_border="#C7DB6C",
+            text_color=Theme.HEADING_IVORY,
+            radius=7.0,
+            icon_size=17.0,
+            font_px=12.5,
+            letter_spacing=0.9,
+        )
+        self._mute_btn.setFixedHeight(54)
+        self._mute_btn.setToolTip("Toggle microphone mute [F4]")
+        self._mute_btn.setAccessibleName("Toggle microphone mute")
         self._mute_btn.clicked.connect(self._toggle_mute)
         self._style_mute_btn()
-        btn_row.addWidget(self._mute_btn, stretch=1)
+        btn_row.addWidget(self._mute_btn, stretch=177)
 
-        cmd_lay.addLayout(btn_row)
-        lay.addWidget(cmd_card, stretch=0)
-
+        lay.addLayout(btn_row)
         return outer
 
     def _build_quick_drawer(self) -> QWidget:
@@ -4542,49 +4793,46 @@ class MainWindow(QMainWindow):
 
     def _build_input_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
-        row.setSpacing(6)
+        row.setSpacing(7)
         self._input = QLineEdit()
         self._input.setPlaceholderText("Type a command or question...")
-        self._input.setFont(_ui_font(10))
-        self._input.setFixedHeight(36)
+        self._input.setFont(_theme_ui_px(14.0))
+        self._input.setFixedHeight(45)
+        self._input.setAccessibleName("Command input")
         self._input.setStyleSheet(f"""
             QLineEdit {{
-                background: {Theme.NAVY_DEEP}; color: {Theme.TEXT_PRIMARY};
-                border: 1.2px solid {Theme.CRIMSON_MUTE};
-                border-radius: 6px; padding: 4px 11px;
-                selection-background-color: {Theme.CRIMSON};
+                background: {Theme.BG_INPUT};
+                color: {Theme.HEADING_IVORY};
+                border: 1px solid {Theme.OUTLINE_MUTED};
+                border-radius: 7px;
+                padding: 4px 13px;
+                selection-background-color: {Theme.DIVIDER_MAIN};
+                selection-color: {Theme.HEADING_IVORY};
             }}
             QLineEdit:focus {{
-                border: 1.5px solid {Theme.ELECTRIC_RED};
-                background: {Theme.PANEL_INNER};
+                border: 1.4px solid {Theme.FOCUS_RING};
+                background: {Theme.BG_CARD};
             }}
         """)
         self._input.returnPressed.connect(self._send)
-        row.addWidget(self._input)
+        row.addWidget(self._input, stretch=1)
 
-        send = QPushButton("➤")
-        send.setFixedSize(40, 36)
-        send.setFont(_ui_font(13, bold=True))
-        send.setCursor(Qt.CursorShape.PointingHandCursor)
+        send = AlfredIconButton(
+            text="",
+            icon_kind="send",
+            icon_color=Theme.WAVE_GOLD,
+            fill=Theme.BG_CARD,
+            border=Theme.DIVIDER_MAIN,
+            hover_fill="#18140C",
+            hover_border=Theme.GOLD_RAIL,
+            radius=7.0,
+            icon_size=19.0,
+        )
+        send.setFixedSize(45, 45)
         send.setToolTip("Send command")
-        send.setStyleSheet(f"""
-            QPushButton {{
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 rgba(120, 10, 28, 235), stop:1 rgba(54, 6, 16, 240));
-                color: {Theme.TEXT_PRIMARY};
-                border: 1.3px solid {Theme.ELECTRIC_RED};
-                border-radius: 6px;
-            }}
-            QPushButton:hover {{
-                background: {Theme.CRIMSON};
-                border-color: #FF7882;
-            }}
-            QPushButton:pressed {{
-                background: {Theme.ELECTRIC_RED};
-                color: {Theme.OBSIDIAN};
-            }}
-        """)
+        send.setAccessibleName("Send command")
         send.clicked.connect(self._send)
+        self._send_btn = send
         row.addWidget(send)
         return row
 
@@ -4710,7 +4958,7 @@ class MainWindow(QMainWindow):
     # while translating the tag would mean a table per language, which is worse.
     # A shape carries it in every language, and shape plus colour still reads
     # for someone who cannot separate red from amber. What the marks mean
-    # arrives the way everything else does: JERRY says it out loud.
+    # arrives the way everything else does: ALFRED says it out loud.
     _REVIEW_MARKS = {"serious": ("RED", "▲"), "caution": ("ACC2", "●"), "note": ("PRI_DIM", "·")}
 
     @staticmethod
@@ -4785,7 +5033,7 @@ class MainWindow(QMainWindow):
     # An interactive twin of the content panel. The plugin only ever hands over
     # questions; everything about asking, marking and reporting happens here,
     # and the finished result is pushed back into the conversation the same way
-    # a dropped file is — as a message JERRY reads and responds to. That keeps
+    # a dropped file is — as a message ALFRED reads and responds to. That keeps
     # the tool call short (it returns the moment the board is up) and leaves the
     # talking to the assistant, in the user's own language.
 
@@ -4992,7 +5240,7 @@ class MainWindow(QMainWindow):
         elif verdict is False:
             mark, colour = "✕  " + str(q.get("answer", "")), C.RED
         else:
-            # Open answers and near-miss gap-fills are JERRY's to judge. Saying
+            # Open answers and near-miss gap-fills are ALFRED's to judge. Saying
             # so is honest; marking it wrong here would be a guess.
             mark, colour = "…  noted — I'll go over this one with you", C.ACC2
         note = q.get("note") or ""
@@ -5027,7 +5275,7 @@ class MainWindow(QMainWindow):
 
         self._log.append_log(f"QUIZ: {topic or 'quiz'} — {right}/{total} correct")
 
-        # Hand it back to JERRY as a message, not as a tool return: the tool
+        # Hand it back to ALFRED as a message, not as a tool return: the tool
         # call ended minutes ago. This is the same channel a dropped file uses.
         lines = [f"[QUIZ_DONE] topic={topic or 'general'} | "
                  f"auto-marked {right}/{total} correct"
@@ -5054,38 +5302,54 @@ class MainWindow(QMainWindow):
     def _build_footer(self) -> QWidget:
         w = FooterBanner()
         lay = QHBoxLayout(w)
-        lay.setContentsMargins(16, 2, 16, 0)
+        lay.setContentsMargins(14, 2, 16, 0)
 
-        def _fl(txt, color=Theme.TEXT_MED, bold=False):
-            l = QLabel(txt)
-            l.setFont(_ui_font(8, bold=bold))
-            l.setStyleSheet(f"color: {color}; background: transparent; border: none;")
-            return l
-
-        lay.addWidget(_fl("[F4] Mute    [F11] Fullscreen    [ESC] Interrupt", Theme.TEXT_MED))
+        self._footer_keys_lbl = QLabel("[F4] Mute     [F11] Fullscreen     [ESC] Interrupt")
+        self._footer_keys_lbl.setFont(_theme_ui_px(12.5, QFont.Weight.Medium))
+        self._footer_keys_lbl.setStyleSheet(
+            f"color: {Theme.TEXT_SECONDARY}; background: transparent; border: none;"
+        )
+        lay.addWidget(self._footer_keys_lbl)
         lay.addStretch()
-        owner_l = _fl(self._owner_name, Theme.TEXT_PRIMARY, bold=True)
-        owner_l.setFont(heading_font(7, bold=True, letter_spacing=1.1))
+
+        owner_l = QLabel(self._owner_name)
+        owner_l.setFont(heading_px(12.0, bold=False, letter_spacing=0.6))
+        owner_l.setStyleSheet(
+            f"color: {Theme.TEXT_SECONDARY}; background: transparent; border: none;"
+        )
         lay.addWidget(owner_l)
         return w
 
     def _on_file_selected(self, path: str):
+        """Attach validated file without executing it or sending a separate command."""
         self._current_file = path
-        p    = Path(path)
-        cat  = _file_category(p)
-        icon, _ = _FILE_ICONS.get(cat, _FILE_ICONS["unknown"])
-        size = _fmt_size(p.stat().st_size)
-        self._file_hint.setText(f"{icon}  {p.name}  •  {size}  •  Tell {self._assistant_name} what to do with it")
+        p = Path(path)
+        try:
+            size = _fmt_size(p.stat().st_size)
+        except OSError:
+            size = "--"
+        self._file_hint.setStyleSheet(
+            f"color: {Theme.MIC_BORDER}; background: transparent; border: none;"
+        )
+        self._file_hint.setText(f"Attached: {p.name} ({size}) — ready with your next command")
         self._file_hint.show()
-        self._log.append_log(f"FILE: {p.name} ({size}) loaded")
-        if self.on_text_command:
-            msg = (
-                f"[FILE_UPLOADED] path={path} | name={p.name} | "
-                f"type={p.suffix.lstrip('.')} | size={size} | "
-                f"Briefly tell the user you can see the file '{p.name}' "
-                f"({size}) has been uploaded and ask what they'd like to do with it."
-            )
-            threading.Thread(target=self.on_text_command, args=(msg,), daemon=True).start()
+        self._log.append_log(f"FILE: {p.name} ({size}) attached.")
+
+    def _on_file_rejected(self, reason: str):
+        self._file_hint.setStyleSheet(
+            f"color: {Theme.INTR_BORDER}; background: transparent; border: none;"
+        )
+        self._file_hint.setText(reason)
+        self._file_hint.show()
+        self._log.append_log(f"WARN: {reason}")
+
+    def _on_file_cleared(self):
+        self._current_file = None
+        self._file_hint.setStyleSheet(
+            f"color: {Theme.TEXT_MUTED}; background: transparent; border: none;"
+        )
+        self._file_hint.setText("No file loaded — drop or click above to upload")
+        self._file_hint.show()
 
     def notify_phone_connected(self) -> None:
         if self._remote_overlay and self._remote_overlay.isVisible():
@@ -5326,7 +5590,7 @@ class MainWindow(QMainWindow):
                               else "◉  HUD: REACTOR CORE")
         self._hud_btn.setStyleSheet(style)
         self._hud_btn.setToolTip(
-            "An animated head that speaks your words and shows what JERRY is "
+            "An animated head that speaks your words and shows what ALFRED is "
             "doing. Tap to switch to the reactor core."
             if face else
             "A reactor core that turns with the state and moves with your voice. "
@@ -5517,7 +5781,7 @@ class MainWindow(QMainWindow):
             self._customize_overlay.hide()
         cw = self.centralWidget()
         ov = CustomizeOverlay(
-            cfg.get("assistant_name", "Jerry") or "Jerry",
+            cfg.get("assistant_name", "Alfred") or "Alfred",
             cfg.get("user_name", ""),
             cfg.get("ui_color", "") or DEFAULT_UI_COLOR,
             cfg.get("voice_name", ""),
@@ -5544,13 +5808,13 @@ class MainWindow(QMainWindow):
     def _apply_name_update(self, name: str, user_name: str, ui_color: str = "",
                            voice: str = ""):
         """Update all name/theme-dependent UI elements and persist to config."""
-        self._assistant_name = name.strip() or "Jerry"
+        self._assistant_name = name.strip() or "Alfred"
         display = self._assistant_name.upper()
         self.setWindowTitle(f"{display} — {self._owner_name}")
         self._title_lbl.setText(display)
         if hasattr(self, "_header_banner") and hasattr(self._header_banner, "set_assistant_name"):
             self._header_banner.set_assistant_name(display)
-        self._sub_lbl.setText("Your Personal AI Assistant")
+        self._sub_lbl.setText("PERSONAL AI ASSISTANT")
         self._log._ai_name_lc = self._assistant_name.lower()
         self.hud._assistant_name = display
 
@@ -5783,7 +6047,7 @@ class MainWindow(QMainWindow):
         self._log.append_log("SYS: Stopped all external listening and cleared temporary context.")
 
     def activate_fullscreen(self):
-        # Snapshot the user's real foreground work window BEFORE showing JERRY!
+        # Snapshot the user's real foreground work window BEFORE showing ALFRED!
         if self._smart_switcher is not None:
             try:
                 self._smart_switcher.tracker.snapshot_pre_wake()
@@ -5817,7 +6081,7 @@ class MainWindow(QMainWindow):
     def _handle_custom_wake(self, ev):
         if self._muted:
             return
-        # Snapshot foreground work window BEFORE showing JERRY
+        # Snapshot foreground work window BEFORE showing ALFRED
         if self._smart_switcher is not None:
             try:
                 self._smart_switcher.tracker.snapshot_pre_wake()
@@ -5886,6 +6150,11 @@ class MainWindow(QMainWindow):
         if self._wake_engine is not None:
             self._wake_engine.disable_immediately()
             self._wake_engine.clear_audio_buffer()
+        if self.on_shutdown is not None:
+            try:
+                self.on_shutdown()
+            except Exception:
+                pass
         if self._tray is not None:
             self._tray.hide()
         super().closeEvent(event)
@@ -5908,7 +6177,7 @@ class MainWindow(QMainWindow):
             else:
                 self._log.append_log(f"SYS: Feedback skipped ({res.get('reason', 'none')}).")
         elif key == "correct":
-            txt, ok = QInputDialog.getText(self, "Correct Response", "What should JERRY remember or do differently?")
+            txt, ok = QInputDialog.getText(self, "Correct Response", "What should ALFRED remember or do differently?")
             if ok and txt.strip():
                 r = intel.corrections.record_correction(
                     original_request=intel.memory.short_term.last_user_message,
@@ -6031,8 +6300,20 @@ class MainWindow(QMainWindow):
     # ────────────────────────────────────────────────────────────────────────────
 
     def _do_interrupt(self):
+        # Let open overlays/drawers handle Escape before cancelling generation.
+        if hasattr(self, "_quick_drawer") and self._quick_drawer.isVisible():
+            self._drawer_btn.setChecked(False)
+            self._quick_drawer.hide()
+            return
+        for ov_attr in ("_customize_overlay", "_remote_overlay", "_intel_overlay",
+                        "_win_skills_overlay", "_wake_settings_overlay"):
+            ov = getattr(self, ov_attr, None)
+            if ov is not None and ov.isVisible():
+                ov.hide()
+                return
         if self.on_interrupt:
             self.on_interrupt()
+            self._log.append_log("SYS: Interrupt signal sent.")
 
     def _toggle_mute(self):
         self._muted = not self._muted
@@ -6043,58 +6324,67 @@ class MainWindow(QMainWindow):
             self._audio_intel.set_mic_muted(self._muted)
         self._update_tray_tooltip()
         self._style_mute_btn()
+        self._update_footer_labels()
         if self._muted:
+            self.hud.clear_visemes()
             self._apply_state("MUTED")
             self._log.append_log("SYS: Microphone muted.")
         else:
-            self._apply_state("LISTENING")
+            self._apply_state("READY" if self._fixture_mode else "LISTENING")
             self._log.append_log("SYS: Microphone active.")
 
     def _style_mute_btn(self):
         if self._muted:
-            self._mute_btn.setText("🔇  MIC MUTED")
-            self._mute_btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                        stop:0 rgba(78, 12, 26, 235), stop:1 rgba(34, 6, 14, 240));
-                    color: {Theme.ELECTRIC_RED};
-                    border: 1.4px solid {Theme.ELECTRIC_RED};
-                    border-radius: 6px; padding: 0 6px;
-                }}
-                QPushButton:hover {{
-                    background: rgba(120, 16, 34, 240); border-color: #FF7882;
-                }}
-                QPushButton:pressed {{ background: {Theme.CRIMSON}; color: {Theme.TEXT_PRIMARY}; }}
-            """)
+            self._mute_btn.set_theme_colors(
+                text="MIC OFF",
+                icon_kind="mic_off",
+                icon_color=Theme.INTR_BORDER,
+                fill=Theme.INTR_FILL,
+                border=Theme.INTR_BORDER,
+                hover_fill="#280D0D",
+                hover_border="#FF7F66",
+                text_color=Theme.HEADING_IVORY,
+            )
         else:
-            self._mute_btn.setText("🎙  MIC ACTIVE")
-            self._mute_btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                        stop:0 rgba(8, 72, 52, 235), stop:1 rgba(4, 38, 28, 240));
-                    color: {Theme.GREEN};
-                    border: 1.4px solid {Theme.GREEN};
-                    border-radius: 6px; padding: 0 6px;
-                }}
-                QPushButton:hover {{
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                        stop:0 rgba(14, 108, 76, 240), stop:1 rgba(8, 56, 42, 245));
-                    border-color: #6BFFCC;
-                }}
-                QPushButton:pressed {{ background: {Theme.GREEN}; color: {Theme.OBSIDIAN}; }}
-            """)
+            self._mute_btn.set_theme_colors(
+                text="MIC ACTIVE",
+                icon_kind="mic_fill",
+                icon_color=Theme.WAVE_GOLD,
+                fill=Theme.MIC_FILL,
+                border=Theme.MIC_BORDER,
+                hover_fill="#182210",
+                hover_border="#C7DB6C",
+                text_color=Theme.HEADING_IVORY,
+            )
 
     def _send(self):
+        if self._submitting:
+            return
         txt = self._input.text().strip()
-        if not txt: return
-        self._input.clear()
-        self._log.append_log(f"You: {txt}")
-        if self.on_text_command:
-            threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
+        if not txt:
+            return
+        self._submitting = True
+        attachment = self._drop_zone.current_file()
+        payload = f"{txt}\n[Attached file: {attachment}]" if attachment else txt
+        try:
+            self._log.append_log(f"You: {txt}")
+            if self.on_text_command:
+                threading.Thread(target=self.on_text_command, args=(payload,), daemon=True).start()
+            self._input.clear()
+        except Exception as exc:
+            # Preserve draft on submission failure
+            self._log.append_log(f"ERR: Could not submit command — {exc}")
+        finally:
+            self._submitting = False
 
     def _apply_state(self, state: str):
         self.hud.state    = state
         self.hud.speaking = (state == "SPEAKING")
+        if hasattr(self, "_badge_core"):
+            if state == "OFFLINE":
+                self._badge_core.set_value("OFFLINE", Theme.TEXT_MUTED)
+            else:
+                self._badge_core.set_value("ACTIVE", Theme.GOLD_RAIL)
 
     def _check_config(self) -> bool:
         if not API_FILE.exists(): return False
@@ -6119,16 +6409,20 @@ class MainWindow(QMainWindow):
 
     def _on_setup_done(self, key: str, os_name: str):
         os.makedirs(CONFIG_DIR, exist_ok=True)
+        existing = _read_full_config()
+        existing["gemini_api_key"] = key
+        existing["os_system"] = os_name
         API_FILE.write_text(
-            json.dumps({"gemini_api_key": key, "os_system": os_name}, indent=4),
+            json.dumps(existing, indent=4, ensure_ascii=False),
             encoding="utf-8",
         )
         self._ready = True
         if self._overlay:
             self._overlay.hide()
             self._overlay = None
-        self._apply_state("LISTENING")
-        self._assistant_name = _read_full_config().get("assistant_name", "Jerry") or "Jerry"
+        self._apply_state("READY")
+        raw = existing.get("assistant_name", "Alfred") or "Alfred"
+        self._assistant_name = "Alfred" if raw.lower() == "alfred" else raw
         self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
 
 
@@ -6144,14 +6438,16 @@ class _RootShim:
 class JerryUI:
     def __init__(self, face_path: str, size=None,
                  fullscreen: bool = False, background: bool = False,
-                 open_settings: bool = False):
+                 open_settings: bool = False, fixture_mode: bool = False):
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
         self._app.setQuitOnLastWindowClosed(False)
-        _ico = CONFIG_DIR / "jerry.ico"
+        _ico = CONFIG_DIR / "alfred.ico"
+        if not _ico.is_file():
+            _ico = CONFIG_DIR / "jerry.ico"
         if _ico.is_file():
             self._app.setWindowIcon(QIcon(str(_ico)))
-        self._win = MainWindow(face_path)
+        self._win = MainWindow(face_path, fixture_mode=fixture_mode)
         self.root = _RootShim(self._app)
         if background and self._win._tray is not None:
             self._win.hide()
@@ -6198,6 +6494,14 @@ class JerryUI:
     @on_interrupt.setter
     def on_interrupt(self, cb):
         self._win.on_interrupt = cb
+
+    @property
+    def on_shutdown(self):
+        return self._win.on_shutdown
+
+    @on_shutdown.setter
+    def on_shutdown(self, cb):
+        self._win.on_shutdown = cb
 
     @property
     def on_voice_change(self):
@@ -6296,12 +6600,18 @@ class JerryUI:
     def on_push_to_talk(self, cb):
         self._win.on_push_to_talk = cb
 
-    def push_visemes(self, frames, hop: float, at: float) -> None:
+    def push_visemes(self, frames, hop: float, at: float, playback_id: int | None = None) -> None:
         """Thread-safe: post a schedule of (level, openness, width) mouth frames
-        for JERRY's own speech. `at` is the wall-clock time the batch begins to
-        sound, not the time of the call. See HudCanvas.push_visemes()."""
+        for ALFRED's own speech, tagged with `playback_id` to drop stale replies."""
         try:
-            self._win.hud.push_visemes(frames, hop, at)
+            self._win.hud.push_visemes(frames, hop, at, playback_id=playback_id)
+        except Exception:
+            pass
+
+    def clear_visemes(self, playback_id: int | None = None) -> None:
+        """Thread-safe: clear queued visemes immediately on interrupt/completion."""
+        try:
+            self._win.hud.clear_visemes(playback_id=playback_id)
         except Exception:
             pass
 
@@ -6327,7 +6637,7 @@ class JerryUI:
 
         `grade(question, given)` decides each answer — the plugin supplies it so
         the marking rules live with the questions rather than being duplicated
-        here. Returning None from it means "JERRY should judge this one", which
+        here. Returning None from it means "ALFRED should judge this one", which
         is how open answers and near-miss gap-fills are handled.
 
         Returns immediately: the user answers at their own pace and the finished
@@ -6376,3 +6686,6 @@ class JerryUI:
     def stop_speaking(self):
         if not self.muted:
             self.set_state("LISTENING")
+
+
+AlfredUI = JerryUI

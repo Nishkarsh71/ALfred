@@ -1,5 +1,5 @@
 """
-Indian Spider-Man-themed "Launch & Voice Wake" Settings Overlay for JERRY.
+Indian Spider-Man-themed "Launch & Voice Wake" Settings Overlay for ALFRED.
 
 Includes:
   - Prominent ON/OFF toggle to open the app by custom voice command
@@ -46,7 +46,7 @@ class LaunchWakeOverlay(QWidget):
     config_applied = pyqtSignal(dict)
     closed = pyqtSignal()
 
-    def __init__(self, config_path: Path, assistant_name: str = "Jerry",
+    def __init__(self, config_path: Path, assistant_name: str = "Alfred",
                  wake_engine=None, on_log=None, parent=None):
         super().__init__(parent)
         self._cfg_path = Path(config_path)
@@ -130,8 +130,8 @@ class LaunchWakeOverlay(QWidget):
 
         # ── 2. Custom Wake Phrase Text Box ──────────────────────────────────
         lay.addWidget(self._lbl("CUSTOM WAKE-UP PHRASE  (does NOT rename the app or reset your profile)"))
-        self._phrase_edit = QLineEdit(str(self._cfg.get("wake_phrase", "Hey Jerry")))
-        self._phrase_edit.setPlaceholderText("e.g.  Hey Alfred   •   Wake up Jerry   •   Suno Jerry   •   अल्फ्रेड सुनो")
+        self._phrase_edit = QLineEdit(str(self._cfg.get("wake_phrase", "Hey Alfred")))
+        self._phrase_edit.setPlaceholderText("e.g.  Hey Alfred   •   Wake up Alfred   •   Suno Jerry   •   अल्फ्रेड सुनो")
         self._phrase_edit.setFont(ui_font(11, bold=True))
         self._phrase_edit.setFixedHeight(36)
         self._phrase_edit.setStyleSheet(self._input_ss())
@@ -140,7 +140,7 @@ class LaunchWakeOverlay(QWidget):
         lay.addWidget(self._lbl("OPTIONAL ALTERNATIVE PHRASES  (comma-separated, leave blank for single phrase)"))
         alts = self._cfg.get("wake_alternatives", []) or []
         self._alts_edit = QLineEdit(", ".join(alts))
-        self._alts_edit.setPlaceholderText("Optional: Suno Jerry, Wake up Jerry")
+        self._alts_edit.setPlaceholderText("Optional: Suno Jerry, Wake up Alfred")
         self._alts_edit.setFont(ui_font(9))
         self._alts_edit.setFixedHeight(30)
         self._alts_edit.setStyleSheet(self._input_ss())
@@ -487,7 +487,7 @@ class LaunchWakeOverlay(QWidget):
             "return_to_tray_after_wake": self._chk_ret_tray.isChecked(),
             "keep_open_after_wake": self._chk_keep_open.isChecked(),
             "voice_wake_enabled": wake_on,
-            "wake_phrase": phrase or "Hey Jerry",
+            "wake_phrase": phrase or "Hey Alfred",
             "wake_alternatives": alts,
             "wake_language": lang,
             "wake_sensitivity": round(self._sens_slider.value() / 100.0, 2),

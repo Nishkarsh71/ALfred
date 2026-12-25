@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "JERRY Companion (DIMISI)",
+  "name": "ALFRED Companion (DIMISI)",
   "version": "1.0.0",
-  "description": "Smart tab switching, closed-tab recovery, and user-authorized Google Meet audio capture for JERRY.",
+  "description": "Smart tab switching, closed-tab recovery, and user-authorized Google Meet audio capture for ALFRED.",
   "permissions": [
     "tabs",
     "sessions",
@@ -18,7 +18,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "JERRY Companion",
+    "default_title": "ALFRED Companion",
     "default_popup": "popup.html"
   }
 }

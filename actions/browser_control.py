@@ -107,7 +107,7 @@ def _real_profile_dir(browser: str) -> str:
             print(f"[Browser] ✅ Real profile found for {browser}: {p}")
             return str(p)
 
-    fallback = home / ".jerry_profiles" / browser
+    fallback = home / ".alfred_profiles" / browser
     fallback.mkdir(parents=True, exist_ok=True)
     print(f"[Browser] ⚠️  Real profile not found for {browser}, using: {fallback}")
     return str(fallback)
@@ -533,7 +533,7 @@ class _BrowserSession:
 
         if engine_name == "firefox":
             profile = _firefox_profile_dir() or str(
-                Path.home() / ".jerry_profiles" / "firefox"
+                Path.home() / ".alfred_profiles" / "firefox"
             )
             kwargs: dict = {
                 "headless":    False,
@@ -547,17 +547,17 @@ class _BrowserSession:
             try:
                 self._context = await engine_obj.launch_persistent_context(profile, **kwargs)
             except Exception as e:
-                print(f"[Browser] Firefox real profile failed ({e}), using JERRY profile")
-                jerry = str(Path.home() / ".jerry_profiles" / "firefox_jerry")
-                Path(jerry).mkdir(parents=True, exist_ok=True)
-                self._context = await engine_obj.launch_persistent_context(jerry, **kwargs)
+                print(f"[Browser] Firefox real profile failed ({e}), using ALFRED profile")
+                alfred = str(Path.home() / ".alfred_profiles" / "firefox_alfred")
+                Path(alfred).mkdir(parents=True, exist_ok=True)
+                self._context = await engine_obj.launch_persistent_context(alfred, **kwargs)
 
             self._page = await self._adopt_page()
             print(f"[Browser] ✅ Firefox launched")
             return
 
         if engine_name == "webkit":
-            safari_profile = str(Path.home() / ".jerry_profiles" / "safari")
+            safari_profile = str(Path.home() / ".alfred_profiles" / "safari")
             Path(safari_profile).mkdir(parents=True, exist_ok=True)
             kwargs = {
                 "headless":    False,
@@ -609,16 +609,16 @@ class _BrowserSession:
 
         # The real profile could not be opened (browser already open / locked
         # profile / newer Chrome versions block the real profile under
-        # automation). Fall back to a persistent JERRY automation profile —
+        # automation). Fall back to a persistent ALFRED automation profile —
         # accounts logged in here once stay logged in on later sessions too.
-        jerry_profile = str(Path.home() / ".jerry_profiles" / self.browser_name)
-        Path(jerry_profile).mkdir(parents=True, exist_ok=True)
-        print(f"[Browser] Retrying with JERRY profile: {jerry_profile}")
+        alfred_profile = str(Path.home() / ".alfred_profiles" / self.browser_name)
+        Path(alfred_profile).mkdir(parents=True, exist_ok=True)
+        print(f"[Browser] Retrying with ALFRED profile: {alfred_profile}")
 
         try:
-            self._context = await engine_obj.launch_persistent_context(jerry_profile, **kwargs)
+            self._context = await engine_obj.launch_persistent_context(alfred_profile, **kwargs)
             self._page = await self._adopt_page()
-            print(f"[Browser] ✅ Launched [{label}] with JERRY profile "
+            print(f"[Browser] ✅ Launched [{label}] with ALFRED profile "
                   f"(sign-ins persist across sessions)")
         except Exception as e2:
             raise RuntimeError(f"Could not launch {self.browser_name}: {e2}") from e2
@@ -805,7 +805,7 @@ class _BrowserSession:
     async def screenshot(self, path: str = None) -> str:
         page = await self._get_page()
         try:
-            save_path = path or str(Path.home() / "Desktop" / "jerry_screenshot.png")
+            save_path = path or str(Path.home() / "Desktop" / "alfred_screenshot.png")
             await page.screenshot(path=save_path, full_page=False)
             return f"Screenshot saved: {save_path}"
         except Exception as e:

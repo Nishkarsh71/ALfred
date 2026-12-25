@@ -1,5 +1,5 @@
 """
-Windows 11 desktop application lifecycle helpers for JERRY:
+Windows 11 desktop application lifecycle helpers for ALFRED:
 - Command-line activation flags: --fullscreen | --background | --settings
 - Single-instance lock + restricted local IPC (user-scoped QLocalServer)
 - Per-user Windows sign-in startup registration (--background, HKCU Run)
@@ -170,9 +170,9 @@ def resolve_app_executable() -> tuple[str, str, str]:
         exe = Path(sys.executable).resolve()
         return str(exe), "--fullscreen", str(exe.parent)
 
-    # Check if a packaged dist/Jerry/Jerry.exe exists alongside the repo
+    # Check if a packaged dist/Alfred/Jerry.exe exists alongside the repo
     base = Path(__file__).resolve().parent.parent
-    dist_exe = base / "dist" / "Jerry" / "Jerry.exe"
+    dist_exe = base / "dist" / "Alfred" / "Jerry.exe"
     if dist_exe.is_file():
         return str(dist_exe), "--fullscreen", str(dist_exe.parent)
 
@@ -185,7 +185,7 @@ def resolve_app_executable() -> tuple[str, str, str]:
 
 
 def create_or_repair_desktop_shortcut(
-    assistant_name: str = "Jerry",
+    assistant_name: str = "Alfred",
     icon_path: str | Path | None = None,
     desktop_dir: Path | None = None,
     target_override: tuple[str, str, str] | None = None,
@@ -196,7 +196,7 @@ def create_or_repair_desktop_shortcut(
 
     desk = desktop_dir or get_windows_desktop_dir()
     desk.mkdir(parents=True, exist_ok=True)
-    safe_name = "".join(ch for ch in (assistant_name or "Jerry") if ch not in '<>:"/\\|?*').strip() or "Jerry"
+    safe_name = "".join(ch for ch in (assistant_name or "Alfred") if ch not in '<>:"/\\|?*').strip() or "Alfred"
     lnk_path = desk / f"{safe_name}.lnk"
 
     target, args, work_dir = target_override or resolve_app_executable()
@@ -285,7 +285,7 @@ def default_launch_wake_config() -> dict[str, Any]:
         "return_to_tray_after_wake": True,
         "keep_open_after_wake": False,
         "voice_wake_enabled": False,
-        "wake_phrase": "Hey Jerry",
+        "wake_phrase": "Hey Alfred",
         "wake_alternatives": [],
         "wake_language": "en-US",
         "wake_sensitivity": 0.65,

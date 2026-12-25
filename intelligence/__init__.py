@@ -1,1 +1,1 @@
-"""JERRY Adaptive Intelligence and Reinforcement Learning Engine."""
+"""ALFRED Adaptive Intelligence and Reinforcement Learning Engine."""

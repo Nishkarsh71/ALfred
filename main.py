@@ -35,6 +35,7 @@ for _stream in ("stdout", "stderr"):
 # ─────────────────────────────────────────────────────────────────────────────
 
 import asyncio
+import atexit
 import builtins
 import re
 import threading
@@ -55,6 +56,7 @@ from memory.memory_manager import (
     save_session_summary, pop_last_session,
     search_memory, set_trim_notifier,
 )
+from memory.conversation_store import ConversationStore
 
 # The file-backed tools (open_app, web_search, browser_control, …) are no longer
 # imported or declared here — they self-describe via a TOOL dict in their own
@@ -335,7 +337,7 @@ def _load_system_prompt() -> str:
         return PROMPT_PATH.read_text(encoding="utf-8")
     except Exception:
         return (
-            "You are Jerry, an AI assistant owned by DIMISI TECHNOLOGIES PVT LTD. "
+            "You are Alfred, an AI assistant owned by DIMISI TECHNOLOGIES PVT LTD. "
             "Be concise, direct, and always use the provided tools to complete tasks. "
             "Never simulate or guess results — always call the appropriate tool."
         )
@@ -414,7 +416,7 @@ TOOL_DECLARATIONS = [
         "name": "manage_monitor",
         "description": (
             "Add, remove, or list background monitoring topics. "
-            "JERRY checks these topics once a day and alerts the user when there is a new development. "
+            "ALFRED checks these topics once a day and alerts the user when there is a new development. "
             "Use 'add' when the user says 'monitor X', 'track X', 'follow X'. "
             "Use 'remove' when the user says 'stop monitoring X'. "
             "Use 'list' when the user asks what is being monitored. "
@@ -440,7 +442,7 @@ TOOL_DECLARATIONS = [
         "description": (
             "Shuts down the assistant completely. "
             "Call this when the user expresses intent to end the conversation, "
-            "close the assistant, say goodbye, or stop Jerry. "
+            "close the assistant, say goodbye, or stop Alfred. "
             "The user can say this in ANY language."
         ),
         "parameters": {
@@ -586,6 +588,7 @@ class JerryLive:
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
         self._interrupted          = False   # True while draining audio after user interrupt
+        self._playback_id          = 0       # monotonic reply playback ID for sync safety
         # Transcript-driven mouth shapes for the avatar. Fed from the receive
         # loop as words arrive, drained by the playback loop against the audio.
         self._visemes              = VisemeStream()
@@ -646,10 +649,24 @@ class JerryLive:
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
+        self._passive_observation_only = True   # stay silent unless explicitly addressed as "ALFRED"
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
+        self._active_strategy: str = ""
+        self._active_intent: str = ""
+        self._summary_saved_for_session: bool = False
+        try:
+            self._conv_store: ConversationStore | None = ConversationStore()
+        except Exception as _cs_e:
+            print(f"[Memory] Local conversation store unavailable: {_cs_e}")
+            self._conv_store = None
+        atexit.register(self.flush_on_shutdown)
+        try:
+            self.ui.on_shutdown = self.flush_on_shutdown
+        except Exception:
+            pass
 
         self._enhanced_live = True  # proactive audio; auto-disabled if the server rejects it
         self._tuned_live    = True  # turn-taking / media / thinking knobs; same fallback
@@ -696,7 +713,7 @@ class JerryLive:
             try:
                 self.set_push_to_talk(True)
             except Exception as e:
-                print(f"[JERRY] ⚠ Push-to-talk unavailable: {e}")
+                print(f"[ALFRED] ⚠ Push-to-talk unavailable: {e}")
         # UI control surface for the Wake Word settings section.
         self.ui.wake_is_ready    = wake_is_ready          # () -> bool
         self.ui.wake_get_state   = self._wake_state       # () -> dict
@@ -719,7 +736,7 @@ class JerryLive:
                 cfg = load_launch_wake_config(CONFIG_FILE)
                 if cfg.get("voice_wake_enabled"):
                     res = wake_eng.configure_atomic(
-                        phrase=str(cfg.get("wake_phrase") or "Hey Jerry"),
+                        phrase=str(cfg.get("wake_phrase") or "Hey Alfred"),
                         alternatives=list(cfg.get("wake_alternatives") or []),
                         language=str(cfg.get("wake_language") or "en-US"),
                         sensitivity=float(cfg.get("wake_sensitivity", 0.65)),
@@ -733,7 +750,7 @@ class JerryLive:
                         self.ui.write_log(f"WARN: Custom wake not started: {res.get('error')}")
             except Exception as _we:
                 print(f"[CustomWake] ⚠ Init skipped: {_we}")
-        threading.Thread(target=_boot, daemon=True, name="JerryWakeBoot").start()
+        threading.Thread(target=_boot, daemon=True, name="AlfredWakeBoot").start()
 
     # ── Wake word: state machine ─────────────────────────────────────────────
 
@@ -826,7 +843,7 @@ class JerryLive:
 
     def plugin_say(self, instruction: str) -> None:
         """
-        Thread-safe speech channel for plugins: lets a plugin ask JERRY to
+        Thread-safe speech channel for plugins: lets a plugin ask ALFRED to
         say something short WHILE its run() is still executing (plugins block
         their executor thread, so they can't speak through the tool response
         until they finish). The instruction is injected into the Live session
@@ -1019,7 +1036,7 @@ class JerryLive:
             pass
 
     def interrupt(self) -> None:
-        """Stop JERRY mid-speech: drain queued audio and open mic immediately."""
+        """Stop ALFRED mid-speech: drain queued audio and open mic immediately."""
         self._interrupted = True
         try:
             from windows_skills.orchestrator import get_windows_skills
@@ -1036,10 +1053,16 @@ class JerryLive:
                 except Exception:
                     break
             if drained:
-                print(f"[JERRY] ✋ Interrupted — {drained} audio chunks discarded")
+                print(f"[ALFRED] ✋ Interrupted — {drained} audio chunks discarded")
         self.set_speaking(False)
-        # The words we were about to mouth are never going to be spoken now.
+        # Invalidate any scheduled visemes from the cancelled reply immediately!
+        self._playback_id += 1
         self._visemes.reset()
+        try:
+            if hasattr(self.ui, "clear_visemes"):
+                self.ui.clear_visemes(self._playback_id)
+        except Exception:
+            pass
         self._play_cursor = 0.0     # next batch starts a fresh timeline
         if self._turn_done_event:
             self._turn_done_event.clear()
@@ -1067,11 +1090,11 @@ class JerryLive:
         # Load customization from config
         try:
             _cfg = json.loads(open(API_CONFIG_PATH, encoding="utf-8").read())
-            self._asst_name = (_cfg.get("assistant_name") or "Jerry").strip()
+            self._asst_name = (_cfg.get("assistant_name") or "Alfred").strip()
             _user_name = (_cfg.get("user_name") or "").strip()
             _owner_name = (_cfg.get("owner_name") or "DIMISI TECHNOLOGIES PVT LTD").strip() or "DIMISI TECHNOLOGIES PVT LTD"
         except Exception:
-            self._asst_name = "Jerry"
+            self._asst_name = "Alfred"
             _user_name = ""
             _owner_name = "DIMISI TECHNOLOGIES PVT LTD"
 
@@ -1153,7 +1176,7 @@ class JerryLive:
                 handle=self._resume_handle
             ),
             # Sliding-window compression: session never dies from a full context
-            # window — JERRY can stay in one conversation for hours
+            # window — ALFRED can stay in one conversation for hours
             context_window_compression=types.ContextWindowCompressionConfig(
                 sliding_window=types.SlidingWindow(),
             ),
@@ -1166,7 +1189,7 @@ class JerryLive:
             ),
         )
         if self._enhanced_live:
-            # Proactive audio: JERRY stays silent when speech isn't addressed
+            # Proactive audio: ALFRED stays silent when speech isn't addressed
             # to it (background chatter, talking to someone else in the room).
             # (Affective dialog was dropped: gemini-3.1-flash-live does not
             #  support it, and it never reliably detected tone in practice.
@@ -1237,7 +1260,7 @@ class JerryLive:
         name = fc.name
         args = dict(fc.args or {})
 
-        print(f"[JERRY] 🔧 {name}  {args}")
+        print(f"[ALFRED] 🔧 {name}  {args}")
         self.ui.set_state("THINKING")
 
 
@@ -1406,7 +1429,7 @@ class JerryLive:
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
 
-        print(f"[JERRY] 📤 {name} → {str(result)[:80]}")
+        print(f"[ALFRED] 📤 {name} → {str(result)[:80]}")
         if self._intel is not None and name not in ("save_memory", "recall_memory", "shutdown_jerry"):
             try:
                 _ver = self._intel.record_tool_outcome(name, str(result))
@@ -1445,13 +1468,13 @@ class JerryLive:
             )
 
     async def _listen_audio(self):
-        print("[JERRY] 🎤 Mic started")
+        print("[ALFRED] 🎤 Mic started")
         loop = asyncio.get_event_loop()
 
         def callback(indata, frames, time_info, status):
             # ── Wake-word gate ───────────────────────────────────────────────
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
-            # streamed, so JERRY can't respond to speech not addressed to it and
+            # streamed, so ALFRED can't respond to speech not addressed to it and
             # nothing leaves the machine). Frames are instead handed to the local
             # detector, which runs its model in ITS OWN thread — the cost here is
             # only a queue push, so the audio path is never slowed. When wake word
@@ -1462,11 +1485,11 @@ class JerryLive:
                     det.feed(indata)
                 return
             with self._speaking_lock:
-                jerry_speaking = self._is_speaking
+                alfred_speaking = self._is_speaking
 
             # ── Custom Local Wake Engine (single audio owner, non-blocking) ──
-            # Never runs when muted or while JERRY is speaking.
-            if not self.ui.muted and not jerry_speaking:
+            # Never runs when muted or while ALFRED is speaking.
+            if not self.ui.muted and not alfred_speaking:
                 _cwe = getattr(getattr(self.ui, "_win", None), "_wake_engine", None)
                 if _cwe is not None and _cwe._enabled and not _cwe._paused:
                     try:
@@ -1475,16 +1498,16 @@ class JerryLive:
                         pass
 
             # ── Barge-in ─────────────────────────────────────────────────────
-            # While JERRY talks the mic is not streamed, but it is still worth
+            # While ALFRED talks the mic is not streamed, but it is still worth
             # listening to locally: if the user starts speaking, cut the answer
             # short the way a person would stop when interrupted.
             #
-            # The whole difficulty is echo — on speakers the mic hears JERRY.
+            # The whole difficulty is echo — on speakers the mic hears ALFRED.
             # So the test is not "is the mic loud" but "is the mic louder than
             # the echo of what we are playing right now", sustained long enough
             # that a cough or a keystroke cannot trigger it.
-            if jerry_speaking:
-                # Nothing is streamed while JERRY talks.
+            if alfred_speaking:
+                # Nothing is streamed while ALFRED talks.
                 #
                 # Interrupting by voice used to live here: `EchoGuard` can pick a
                 # user out from under our own echo, and `core/echo.py` still does
@@ -1550,7 +1573,7 @@ class JerryLive:
             _mic_name = get_input_device()
             _mic_dev  = audio_devices.resolve(_mic_name, "input")
             if _mic_dev is not None:
-                print(f"[JERRY] 🎤 Input device: {_mic_name}")
+                print(f"[ALFRED] 🎤 Input device: {_mic_name}")
             try:
                 _mic_stream = _open_mic(_mic_dev)
             except Exception as _e:
@@ -1560,18 +1583,18 @@ class JerryLive:
                 # mean the assistant cannot hear at all.
                 if _mic_dev is None:
                     raise
-                print(f"[JERRY] ⚠️  Mic '{_mic_name}' failed: {_e} — using default")
+                print(f"[ALFRED] ⚠️  Mic '{_mic_name}' failed: {_e} — using default")
                 self.ui.write_log(
                     f"SYS: Microphone '{_mic_name}' unavailable — using system default."
                 )
                 _mic_stream = _open_mic(None)
 
             with _mic_stream:
-                print("[JERRY] 🎤 Mic stream open")
+                print("[ALFRED] 🎤 Mic stream open")
                 while True:
                     await asyncio.sleep(0.1)
         except Exception as e:
-            print(f"[JERRY] ❌ Mic: {e}")
+            print(f"[ALFRED] ❌ Mic: {e}")
             raise
 
     async def _flush_pending_vision(self) -> bool:
@@ -1609,7 +1632,7 @@ class JerryLive:
         )
 
         if self._vision_cam_active:
-            # Camera: stay busy until JERRY has finished speaking the answer,
+            # Camera: stay busy until ALFRED has finished speaking the answer,
             # then close the preview.
             self._vision_cam_active    = False
             self._vision_close_pending = True
@@ -1618,7 +1641,7 @@ class JerryLive:
         return True
 
     async def _receive_audio(self):
-        print("[JERRY] 👂 Recv started")
+        print("[ALFRED] 👂 Recv started")
         out_buf, in_buf = [], []
 
         try:
@@ -1635,11 +1658,11 @@ class JerryLive:
                     if _sru is not None:
                         if getattr(_sru, "resumable", False) and getattr(_sru, "new_handle", None):
                             if self._resume_handle is None:
-                                print("[JERRY] 🔗 Session resumption armed")
+                                print("[ALFRED] 🔗 Session resumption armed")
                             self._resume_handle = _sru.new_handle
 
                     if response.data:
-                        print(f"[JERRY] 🔊 Audio received: {len(response.data)} bytes")
+                        print(f"[ALFRED] 🔊 Audio received: {len(response.data)} bytes")
                         if self._interrupted:
                             pass  # discard: interrupted
                         else:
@@ -1679,7 +1702,7 @@ class JerryLive:
                                 self._last_user_speech = time.monotonic()
 
                         if sc.turn_complete:
-                            print("[JERRY] ✅ Turn complete")
+                            print("[ALFRED] ✅ Turn complete")
                             if self._turn_done_event:
                                 self._turn_done_event.set()
 
@@ -1697,11 +1720,24 @@ class JerryLive:
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
+                                self._summary_saved_for_session = False
                                 if self._intel is not None:
                                     try:
                                         _t = self._intel.prepare_turn(full_in)
                                         self._active_interaction_id = _t.get("interaction_id", "")
+                                        self._active_strategy = str(_t.get("strategy", ""))
+                                        self._active_intent = str(_t.get("intent", ""))
                                         self._active_tool_results = []
+                                    except Exception:
+                                        pass
+                                if self._conv_store is not None:
+                                    try:
+                                        self._conv_store.append_turn(
+                                            "user", full_in,
+                                            strategy=self._active_strategy,
+                                            intent=self._active_intent,
+                                            assistant_name=self._asst_name,
+                                        )
                                     except Exception:
                                         pass
                                 if self._dashboard:
@@ -1723,6 +1759,16 @@ class JerryLive:
                                 self._last_out_logged = full_out
                                 self.ui.write_log(f"{self._asst_name}: {full_out}")
                                 self._session_log.append(f"{self._asst_name}: {full_out}")
+                                if self._conv_store is not None:
+                                    try:
+                                        self._conv_store.append_turn(
+                                            "assistant", full_out,
+                                            strategy=self._active_strategy,
+                                            intent=self._active_intent,
+                                            assistant_name=self._asst_name,
+                                        )
+                                    except Exception:
+                                        pass
                                 if self._intel is not None:
                                     try:
                                         self._intel.record_response(
@@ -1735,7 +1781,7 @@ class JerryLive:
                                         pass
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
-                                        "type": "log", "speaker": "jerry",
+                                        "type": "log", "speaker": "alfred",
                                         "text": full_out,
                                         "ts": datetime.now().isoformat(),
                                     }))
@@ -1753,7 +1799,7 @@ class JerryLive:
                     if response.tool_call:
                         fn_responses = []
                         for fc in response.tool_call.function_calls:
-                            print(f"[JERRY] 📞 {fc.name}")
+                            print(f"[ALFRED] 📞 {fc.name}")
                             fr = await self._execute_tool(fc)
                             fn_responses.append(fr)
                         await self.session.send_tool_response(
@@ -1761,17 +1807,17 @@ class JerryLive:
                         )
                         await self._flush_pending_vision()
         except Exception as e:
-            print(f"[JERRY] ❌ Recv: {e}")
+            print(f"[ALFRED] ❌ Recv: {e}")
             traceback.print_exc()
             raise
 
     async def _play_audio(self):
-        print("[JERRY] 🔊 Play started")
+        print("[ALFRED] 🔊 Play started")
 
         _spk_name = get_output_device()
         _spk_dev  = audio_devices.resolve(_spk_name, "output")
         if _spk_dev is not None:
-            print(f"[JERRY] 🔊 Output device: {_spk_name}")
+            print(f"[ALFRED] 🔊 Output device: {_spk_name}")
 
         def _open_spk(dev):
             st = sd.RawOutputStream(
@@ -1792,7 +1838,7 @@ class JerryLive:
             # cost the user their voice. Fall back to the default and say so.
             if _spk_dev is None:
                 raise
-            print(f"[JERRY] ⚠️  Output device '{_spk_name}' failed: {_e} — using default")
+            print(f"[ALFRED] ⚠️  Output device '{_spk_name}' failed: {_e} — using default")
             self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
             stream = _open_spk(None)
 
@@ -1804,7 +1850,7 @@ class JerryLive:
             lat = float(getattr(stream, "latency", 0.0) or 0.0)
             if 0.0 < lat < 1.0:
                 self._out_latency = lat
-            print(f"[JERRY] 🔊 Output latency {self._out_latency*1000:.0f} ms "
+            print(f"[ALFRED] 🔊 Output latency {self._out_latency*1000:.0f} ms "
                   f"→ echo tail {(self._out_latency + _TAIL_MARGIN)*1000:.0f} ms")
         except Exception:
             pass
@@ -1823,6 +1869,12 @@ class JerryLive:
                         and self.audio_in_queue.empty()
                     ):
                         self.set_speaking(False)
+                        self._playback_id += 1
+                        try:
+                            if hasattr(self.ui, "clear_visemes"):
+                                self.ui.clear_visemes(self._playback_id)
+                        except Exception:
+                            pass
                         self._turn_done_event.clear()
                     continue
 
@@ -1838,7 +1890,7 @@ class JerryLive:
                     except asyncio.QueueEmpty:
                         break
 
-                # Drive the HUD waveform and the avatar's mouth from JERRY's
+                # Drive the HUD waveform and the avatar's mouth from ALFRED's
                 # own voice. The batch is up to 200 ms long, so we hand over a
                 # *schedule* of 20 ms viseme frames instead of a single averaged
                 # level and let the HUD play it out in step with the audio.
@@ -1874,7 +1926,7 @@ class JerryLive:
                     self._play_cursor += pcm.size / RECEIVE_SAMPLE_RATE
                     if frames:
                         frames = self._visemes.frames(frames, hop)
-                        self.ui.push_visemes(frames, hop, at)
+                        self.ui.push_visemes(frames, hop, at, playback_id=self._playback_id)
                         # Barge-in needs to know what we are playing, not just
                         # how loud: the guard subtracts this from the microphone.
                         self._out_level = max(f[0] for f in frames)
@@ -1893,7 +1945,7 @@ class JerryLive:
                 except (RuntimeError, asyncio.CancelledError):
                     break   # executor shutting down — exit cleanly
         except Exception as e:
-            print(f"[JERRY] ❌ Play: {e}")
+            print(f"[ALFRED] ❌ Play: {e}")
             raise
         finally:
             self.set_speaking(False)
@@ -1965,7 +2017,7 @@ class JerryLive:
             turns={"role": "user", "parts": [{"text": p1}]},
             turn_complete=True,
         )
-        print("[JERRY] Briefing phase 1 (greeting) sent.")
+        print("[ALFRED] Briefing phase 1 (greeting) sent.")
 
         # ── Phase 2: fire as soon as Phase 1 audio is done ───────────────────
         async def _deliver_news():
@@ -2028,20 +2080,65 @@ class JerryLive:
                     turns={"role": "user", "parts": [{"text": p2}]},
                     turn_complete=True,
                 )
-                print("[JERRY] Briefing phase 2 (news) sent.")
+                print("[ALFRED] Briefing phase 2 (news) sent.")
             except Exception as e:
                 print(f"[Briefing] Phase 2 error: {e}")
-                print(f"[JERRY] Briefing phase 2 failed: {e}")
+                print(f"[ALFRED] Briefing phase 2 failed: {e}")
                 self.ui.write_log("SYS: Could not fetch the news for the briefing.")
 
         asyncio.create_task(_deliver_news())
 
     # ── Session memory ──────────────────────────────────────────────────────────
 
+    def flush_on_shutdown(self) -> None:
+        """Synchronously save all unsaved conversation turns & RL policy state
+        locally on disk (zero network dependency — safe on X, tray quit, Ctrl+C)."""
+        # 1. Seal active full conversation transcript in storage/alfred_conversations.db
+        sid = None
+        if getattr(self, "_conv_store", None) is not None:
+            try:
+                offline_sum = ""
+                if self._session_log and not getattr(self, "_summary_saved_for_session", False):
+                    first_u = next(
+                        (ln.split(":", 1)[1].strip() for ln in self._session_log if ln.startswith("User:")),
+                        self._session_log[0],
+                    )
+                    offline_sum = f"Session ({len(self._session_log)} turns): {first_u[:180]}"
+                sid = self._conv_store.flush_and_close_session(summary=offline_sum)
+            except Exception as e:
+                print(f"[Memory] Local conversation flush failed: {e}")
+
+        # 2. Save offline fallback summary to memory/long_term.json so ALFRED remembers
+        #    even a short 1-2 turn conversation after shutdown without waiting on Gemini.
+        if self._session_log and not getattr(self, "_summary_saved_for_session", False):
+            try:
+                first_u = next(
+                    (ln.split(":", 1)[1].strip() for ln in self._session_log if ln.startswith("User:")),
+                    self._session_log[0],
+                )
+                save_session_summary(
+                    f"Session ({len(self._session_log)} turns): {first_u[:180]}",
+                    "English",
+                )
+                self._summary_saved_for_session = True
+            except Exception as e:
+                print(f"[Memory] Offline session summary failed: {e}")
+
+        # 3. Persist current RL LinUCB policy snapshot in SQLite
+        if getattr(self, "_intel", None) is not None:
+            try:
+                pol = getattr(self._intel, "policy", None)
+                if pol is not None and hasattr(pol, "_save_snapshot"):
+                    pol._save_snapshot(note="shutdown", new_version=False)
+            except Exception as e:
+                print(f"[RL] Policy snapshot on shutdown failed: {e}")
+        if sid:
+            print(f"[Memory] Saved full local conversation session: {sid}")
+
     async def _save_session_summary(self) -> None:
-        """Summarise the current session in 1-2 sentences and save to long_term.json."""
-        log = self._session_log
-        if len(log) < 3:          # need at least one exchange to be worth saving
+        """Save full session locally + 1-2 sentence Gemini summary to long_term.json."""
+        log = list(self._session_log)
+        if not log:
             return
         self._session_log = []    # reset immediately so the next session starts clean
 
@@ -2049,6 +2146,23 @@ class JerryLive:
         lang_entry = memory.get("identity", {}).get("language", {})
         lang = (lang_entry.get("value", "") if isinstance(lang_entry, dict) else str(lang_entry)).strip()
         lang = lang or "English"
+
+        # Immediately flush the full raw transcript locally first (zero data loss!)
+        sid = None
+        if self._conv_store is not None:
+            try:
+                sid = self._conv_store.flush_and_close_session(language=lang)
+            except Exception as e:
+                print(f"[Memory] Local transcript flush warning: {e}")
+
+        # Skip Gemini call only for single empty-ish fragment; always save offline fallback
+        if len(log) < 2:
+            first_u = log[0][:180]
+            save_session_summary(f"Session (1 turn): {first_u}", lang)
+            if sid and self._conv_store is not None:
+                self._conv_store.set_session_summary(sid, f"Session (1 turn): {first_u}", lang)
+            self._summary_saved_for_session = True
+            return
 
         convo = "\n".join(log[-40:])   # cap at last 40 turns to stay within token budget
         prompt = (
@@ -2063,8 +2177,16 @@ class JerryLive:
             )
             if summary:
                 save_session_summary(summary, lang)
+                if sid and self._conv_store is not None:
+                    self._conv_store.set_session_summary(sid, summary, lang)
+                self._summary_saved_for_session = True
         except Exception as e:
-            print(f"[Memory] ⚠️ Session summary failed: {e}")
+            print(f"[Memory] ⚠️ Session summary failed — saving offline fallback: {e}")
+            fallback = f"Session ({len(log)} turns): {log[0][:180]}"
+            save_session_summary(fallback, lang)
+            if sid and self._conv_store is not None:
+                self._conv_store.set_session_summary(sid, fallback, lang)
+            self._summary_saved_for_session = True
 
     # ── System monitor ──────────────────────────────────────────────────────────
 
@@ -2095,7 +2217,7 @@ class JerryLive:
         await asyncio.sleep(300)          # wait 5 min after startup before first check
         while True:
             if self.session and self._awake:
-                # Don't interrupt if user spoke recently or JERRY is mid-sentence
+                # Don't interrupt if user spoke recently or ALFRED is mid-sentence
                 with self._speaking_lock:
                     speaking = self._is_speaking
                 recent_speech = (time.monotonic() - self._last_user_speech) < 30
@@ -2115,7 +2237,7 @@ class JerryLive:
                                 turns={"role": "user", "parts": [{"text": msg}]},
                                 turn_complete=True,
                             )
-                            print("[JERRY] Monitor alert sent.")
+                            print("[ALFRED] Monitor alert sent.")
                             await asyncio.sleep(6)   # gap between consecutive alerts
                     except Exception as e:
                         print(f"[Monitor] ⚠️ Background check error: {e}")
@@ -2131,6 +2253,9 @@ class JerryLive:
         """
         while True:
             await asyncio.sleep(60)   # evaluate once per minute
+
+            if getattr(self, "_passive_observation_only", False):
+                continue
 
             if not self.session or not self._awake:
                 continue
@@ -2158,7 +2283,7 @@ class JerryLive:
                     turns={"role": "user", "parts": [{"text": prompt}]},
                     turn_complete=True,
                 )
-                print("[JERRY] Proactive check-in.")
+                print("[ALFRED] Proactive check-in.")
             except Exception as e:
                 print(f"[Proactive] ⚠️ {e}")
 
@@ -2204,7 +2329,7 @@ class JerryLive:
                     await asyncio.sleep(0.1)
                 if self.session:
                     # A remote command is deliberate control and the phone user
-                    # has no desktop WAKE button — so it wakes JERRY if asleep.
+                    # has no desktop WAKE button — so it wakes ALFRED if asleep.
                     if self._wake_enabled and not self._awake:
                         self.wake(reason="remote command")
                     await self.session.send_client_content(
@@ -2260,7 +2385,7 @@ class JerryLive:
 
         while True:
             try:
-                print("[JERRY] Connecting...")
+                print("[ALFRED] Connecting...")
                 self.ui.set_state("THINKING")
                 _resumed_with = self._resume_handle is not None
                 config = self._build_config()
@@ -2290,7 +2415,7 @@ class JerryLive:
                     self._vision_last_time     = 0.0
                     self._interrupted          = False
 
-                    print("[JERRY] Connected.")
+                    print("[ALFRED] Connected.")
                     if _resumed_with:
                         # Say it plainly: the difference between "it reconnected"
                         # and "it reconnected and still knows what we were doing"
@@ -2303,11 +2428,11 @@ class JerryLive:
                         self._ensure_wake_detector()
                         self._awake = False
                         self.ui.set_state("SLEEPING")
-                        self.ui.write_log("SYS: JERRY online — sleeping. Say 'Hey Jarvis' to wake me.")
+                        self.ui.write_log("SYS: ALFRED online — sleeping. Say your wake phrase to wake me.")
                     else:
                         self._awake = True
                         self.ui.set_state("LISTENING")
-                        self.ui.write_log("SYS: JERRY online.")
+                        self.ui.write_log("SYS: ALFRED online.")
 
                     if self._dashboard:
                         await self._dashboard.broadcast({"type": "status", "state": "active"})
@@ -2328,7 +2453,8 @@ class JerryLive:
                     # Morning briefing — fires once per process launch (if enabled).
                     # Skipped in wake-word mode: it comes up asleep, and a briefing
                     # would mean talking while "asleep".
-                    if not self._briefing_sent and get_brief_enabled() and self._awake:
+                    if (not self._briefing_sent and get_brief_enabled() and self._awake
+                            and not getattr(self, "_passive_observation_only", False)):
                         self._briefing_sent = True
                         tg.create_task(self._send_startup_briefing())
 
@@ -2345,7 +2471,7 @@ class JerryLive:
                 # Voluntary reconnect (voice change) — not an error. Rebuild the
                 # session immediately with no backoff and no scary logs.
                 if _is_reconnect_signal(e):
-                    print("[JERRY] Voluntary reconnect requested.")
+                    print("[ALFRED] Voluntary reconnect requested.")
                     if not _keep_context_of(e):
                         # A deliberate clean slate (voice change) — drop the
                         # handle so the next connect really does start empty.
@@ -2365,14 +2491,14 @@ class JerryLive:
                     or "INVALID_ARGUMENT" in str(e)
                     or "NOT_FOUND" in str(e)
                 ):
-                    print("[JERRY] 🔗 Resumption handle rejected — starting a fresh session")
+                    print("[ALFRED] 🔗 Resumption handle rejected — starting a fresh session")
                     self.ui.write_log("SYS: Could not restore the conversation — starting fresh.")
                     self._resume_handle = None
                     self._conn_backoff = 0
                     continue
 
                 err_str = str(e)
-                print(f"[JERRY] Error ({type(e).__name__}): {e}")
+                print(f"[ALFRED] Error ({type(e).__name__}): {e}")
                 traceback.print_exc()
 
                 # Turn-taking / media / thinking knobs rejected by the server
@@ -2388,7 +2514,7 @@ class JerryLive:
                     or "thinking" in err_str.lower()
                 ):
                     self._tuned_live = False
-                    print("[JERRY] Live tuning rejected — reconnecting without it.")
+                    print("[ALFRED] Live tuning rejected — reconnecting without it.")
                     continue
 
                 # Proactive audio rejected by the server (preview API drift) —
@@ -2412,7 +2538,7 @@ class JerryLive:
                     self.ui.prompt_reconfig()
                     while not self.ui._win._ready:
                         await asyncio.sleep(1)
-                    print("[JERRY] New API key saved — reconnecting...")
+                    print("[ALFRED] New API key saved — reconnecting...")
                     _conn_backoff = 3
                     continue
 
@@ -2432,8 +2558,9 @@ class JerryLive:
                     self._conn_backoff = 3
             finally:
                 self.session = None
-                # Only save if there was a real conversation (≥3 turns)
-                if len(self._session_log) >= 3:
+                # Always flush full conversation + RL policy locally (even < 3 turns!)
+                self.flush_on_shutdown()
+                if len(self._session_log) >= 2:
                     asyncio.create_task(self._save_session_summary())
 
             self.set_speaking(False)
@@ -2443,7 +2570,7 @@ class JerryLive:
                 await self._dashboard.broadcast({"type": "status", "state": "sleeping"})
 
             delay = getattr(self, "_conn_backoff", 3)
-            print(f"[JERRY] Reconnecting in {delay}s...")
+            print(f"[ALFRED] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
 
 def main():
@@ -2451,36 +2578,46 @@ def main():
     from core.desktop_lifecycle import SingleInstanceGuard, parse_launch_args
 
     args = parse_launch_args()
+    fixture_mode = "--fixture" in sys.argv[1:]
     action = "settings" if args["settings"] else ("background" if args["background"] else "fullscreen")
 
     # Initialize QApplication early so single-instance IPC runs BEFORE audio/backend!
     app = QApplication.instance() or QApplication(sys.argv)
-    guard = SingleInstanceGuard()
-    if not guard.try_acquire_or_forward(action):
-        # Another JERRY instance already exists and was signaled to activate.
-        return
+    guard = None
+    if not fixture_mode:
+        guard = SingleInstanceGuard()
+        if not guard.try_acquire_or_forward(action):
+            # Another instance already exists and was signaled to activate.
+            return
 
     ui = JerryUI(
         "face.png",
-        fullscreen=args["fullscreen"],
-        background=args["background"],
-        open_settings=args["settings"],
+        fullscreen=False if fixture_mode else args["fullscreen"],
+        background=False if fixture_mode else args["background"],
+        open_settings=False if fixture_mode else args["settings"],
+        fixture_mode=fixture_mode,
     )
-    guard.activation_received.connect(ui._win.handle_ipc_activation)
+    if guard is not None:
+        guard.activation_received.connect(ui._win.handle_ipc_activation)
 
-    def runner():
-        ui.wait_for_api_key()
-        jerry = JerryLive(ui)
-        try:
-            asyncio.run(jerry.run())
-        except KeyboardInterrupt:
-            print("\n🔴 Shutting down...")
+    if not fixture_mode:
+        def runner():
+            ui.wait_for_api_key()
+            alfred = JerryLive(ui)
+            try:
+                asyncio.run(alfred.run())
+            except KeyboardInterrupt:
+                print("\nShutting down...")
 
-    threading.Thread(target=runner, daemon=True).start()
+        threading.Thread(target=runner, daemon=True).start()
+
     try:
         ui.root.mainloop()
     finally:
-        guard.release()
+        if guard is not None:
+            guard.release()
 
 if __name__ == "__main__":
     main()
+
+AlfredLive = JerryLive

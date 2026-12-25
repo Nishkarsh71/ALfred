@@ -1,5 +1,5 @@
 """
-"Teach JERRY" Workflow Learning from Demonstrations.
+"Teach ALFRED" Workflow Learning from Demonstrations.
 
 Key guarantees:
 - Saves structured JSON WorkflowSpec (NEVER executable recordings or raw keystrokes).
@@ -244,7 +244,7 @@ class WorkflowStore:
 
     def test_on_copy(self, wf: WorkflowSpec, source_file: str | Path) -> dict[str, Any]:
         """Run the workflow safely inside a disposable temp directory copy."""
-        with tempfile.TemporaryDirectory(prefix="jerry_wf_test_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="alfred_wf_test_") as tmp:
             src = Path(source_file)
             copy_src = Path(tmp) / f"copy_{src.name}"
             copy_dst = Path(tmp) / f"out_{src.name}"

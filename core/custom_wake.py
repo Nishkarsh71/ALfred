@@ -1,8 +1,8 @@
 """
-Custom Local Voice Wake-Word Engine for JERRY.
+Custom Local Voice Wake-Word Engine for ALFRED.
 
 Features:
-- User-configurable wake phrases ("Hey Alfred", "Wake up Jerry", "Suno Jerry",
+- User-configurable wake phrases ("Hey Alfred", "Wake up Alfred", "Suno Jerry",
   Hindi phrases, optional alternatives) — ZERO hardcoded fallback aliases!
 - Assistant display name is kept strictly separate from the wake trigger.
 - Pluggable local backend architecture:
@@ -44,7 +44,7 @@ def _default_models_root() -> Path:
     if getattr(sys, "frozen", False):
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
-            return Path(local_app) / "DIMISI" / "JERRY" / "wake_models"
+            return Path(local_app) / "DIMISI" / "ALFRED" / "wake_models"
         return Path(sys.executable).resolve().parent / "config" / "wake_models"
     return Path(__file__).resolve().parent.parent / "config" / "wake_models"
 
@@ -69,7 +69,7 @@ def validate_wake_phrase(phrase: str, language: str = "en-US") -> dict[str, Any]
         return {"valid": False, "normalized": norm, "error": "Phrase is too short (minimum 3 characters).", "warnings": []}
 
     words = norm.split()
-    common_single = {"hey", "hi", "hello", "ok", "yes", "no", "stop", "open", "jerry", "alfred", "computer"}
+    common_single = {"hey", "hi", "hello", "ok", "yes", "no", "stop", "open", "alfred", "alfred", "computer"}
     if len(words) == 1 and words[0] in common_single:
         warnings.append(
             f"'{raw}' is a common single word and may cause false triggers. "
@@ -422,7 +422,7 @@ class CustomWakeEngine:
             if self._worker_started:
                 return
             self._worker_started = True
-        threading.Thread(target=self._pcm_worker_loop, daemon=True, name="JerryWakeWorker").start()
+        threading.Thread(target=self._pcm_worker_loop, daemon=True, name="AlfredWakeWorker").start()
 
     def _pcm_worker_loop(self) -> None:
         while True:

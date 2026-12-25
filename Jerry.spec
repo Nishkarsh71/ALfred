@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller spec for JERRY Personal AI Assistant (DIMISI TECHNOLOGIES PVT LTD).
-Produces a windowed (--noconsole) onedir Windows build at dist/Jerry/Jerry.exe.
+PyInstaller spec for ALFRED Personal AI Assistant (DIMISI TECHNOLOGIES PVT LTD).
+Produces a windowed (--noconsole) onedir Windows build at dist/Alfred/Jerry.exe.
 """
 
 from pathlib import Path
@@ -29,17 +29,17 @@ datas = [
 
 hiddenimports = list(set(
     [
-        "ui", "ui_theme", "ui_widgets", "ui_intelligence",
+        "ui", "ui_theme", "ui_widgets", "ui_alfred", "ui_intelligence",
         "ui_windows_skills", "ui_wake_settings", "ui_audio_intelligence",
         "core.desktop_lifecycle", "core.custom_wake",
         "core.smart_switcher", "core.chrome_bridge", "core.native_host",
         "core.audio_intelligence", "pyaudiowpatch",
         "core.action_loader", "core.plugin_loader",
-        "core.audio_devices", "core.avatar", "core.avatar_mesh",
+        "core.audio_devices", "core.avatar", "core.avatar_mesh", "core.alfred_animator",
         "core.confirm", "core.echo", "core.gemini", "core.hotkey",
         "core.installer", "core.llm_client", "core.local_nlp",
         "core.stt", "core.tts", "core.undo", "core.viseme", "core.wake_word",
-        "memory.config_manager", "memory.memory_manager",
+        "memory.config_manager", "memory.memory_manager", "memory.conversation_store",
         "win32com", "win32com.client", "pythoncom", "pywintypes",
         "pycaw", "comtypes", "pywinauto", "wmi", "sounddevice",
         "psutil", "PIL", "PIL.Image", "cv2", "google.genai",
@@ -71,7 +71,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="Jerry",
+    name="Alfred",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -88,5 +88,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="Jerry",
+    name="Alfred",
 )

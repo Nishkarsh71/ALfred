@@ -1,5 +1,5 @@
 """
-Registers the JERRY Chrome Companion Native Messaging host for the current user
+Registers the ALFRED Chrome Companion Native Messaging host for the current user
 (HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.dimisi.jerry.companion).
 
 Usage:
@@ -23,16 +23,16 @@ def install_native_host(extension_id: str) -> dict:
 
     root = Path(__file__).resolve().parent.parent
     host_script = root / "core" / "native_host.py"
-    install_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DIMISI" / "JERRY" / "native_host"
+    install_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DIMISI" / "ALFRED" / "native_host"
     install_dir.mkdir(parents=True, exist_ok=True)
 
-    bat_path = install_dir / "jerry_native_host.bat"
+    bat_path = install_dir / "alfred_native_host.bat"
     py_exe = sys.executable
     bat_path.write_text(f'@echo off\r\n"{py_exe}" "{host_script}"\r\n', encoding="utf-8")
 
     manifest = {
         "name": HOST_NAME,
-        "description": "JERRY Companion Native Messaging Host (DIMISI TECHNOLOGIES PVT LTD)",
+        "description": "ALFRED Companion Native Messaging Host (DIMISI TECHNOLOGIES PVT LTD)",
         "path": str(bat_path),
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{ext_id}/"],

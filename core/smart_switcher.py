@@ -1,9 +1,9 @@
 """
-Smart Application Switching & MRU Window Manager for JERRY (Part A).
+Smart Application Switching & MRU Window Manager for ALFRED (Part A).
 
 Replaces unconditional app launching with:
   - Per-session global & per-app MRU window history
-  - Pre-wake foreground window snapshot (ignores JERRY, splash, tray, overlays)
+  - Pre-wake foreground window snapshot (ignores ALFRED, splash, tray, overlays)
   - Real Windows out-of-context SetWinEventHook(EVENT_SYSTEM_FOREGROUND) listener
     with dedicated message pump and clean shutdown unhook
   - EnumWindows live reconciliation with PID + process creation-time validation
@@ -630,7 +630,7 @@ class MRUWindowTracker:
             self._per_app_mru[rec.app_id] = app_dq
 
     def snapshot_pre_wake(self) -> WindowRecord | None:
-        """Capture the foreground work window BEFORE JERRY becomes foreground."""
+        """Capture the foreground work window BEFORE ALFRED becomes foreground."""
         fg = self.backend.get_foreground_hwnd()
         rec = self.backend.build_record(fg) if fg else None
         if rec is not None:
@@ -716,7 +716,7 @@ class MRUWindowTracker:
         if os.name != "nt" or self._running:
             return False
         self._running = True
-        self._hook_thread = threading.Thread(target=self._hook_loop, daemon=True, name="JerryWinEventHook")
+        self._hook_thread = threading.Thread(target=self._hook_loop, daemon=True, name="AlfredWinEventHook")
         self._hook_thread.start()
         return True
 
@@ -876,7 +876,7 @@ class SmartSwitcher:
                         win_note = f" Focused existing {intent.app_id or 'Chrome'} window."
                 return SwitchResult(
                     False, "CONNECTOR_REQUIRED",
-                    f"Install and connect the JERRY Chrome Companion extension for exact tab/session control "
+                    f"Install and connect the ALFRED Chrome Companion extension for exact tab/session control "
                     f"({intent.action}).{win_note}",
                 )
             return self._run_browser_command(intent, bridge)

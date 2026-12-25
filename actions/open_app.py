@@ -1,5 +1,5 @@
 """
-Smart Application & Window Launcher Tool for JERRY (`open_app`).
+Smart Application & Window Launcher Tool for ALFRED (`open_app`).
 
 Replaces unconditional launching with `core.smart_switcher.SmartSwitcher`:
   - Checks live MRU windows FIRST before ever spawning another process/window.

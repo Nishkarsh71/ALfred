@@ -1,4 +1,4 @@
-// JERRY Companion MV3 Service Worker
+// ALFRED Companion MV3 Service Worker
 // - Maintains per-profile MRU live tab order (distinct tab IDs; ignores incognito).
 // - Handles narrow commands from native host ONLY (never clicks Join / never runs arbitrary JS).
 // - Captures selected Google Meet tab audio ONLY after explicit user gesture from popup.
@@ -202,7 +202,7 @@ async function handleHostCommand(msg) {
       return reply({
         ok: false,
         status: "CONNECTOR_REQUIRED",
-        message: "Click the JERRY Companion icon in Chrome and press 'Listen to this Meet tab' to authorize audio capture.",
+        message: "Click the ALFRED Companion icon in Chrome and press 'Listen to this Meet tab' to authorize audio capture.",
       });
     }
 

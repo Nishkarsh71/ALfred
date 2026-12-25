@@ -1,5 +1,5 @@
 """
-Live Audio Intelligence Engine for JERRY (Part B).
+Live Audio Intelligence Engine for ALFRED (Part B).
 
 Handles:
   - Dedicated tagged streams: USER_MIC, MEET_TAB, APP_AUDIO, SYSTEM_AUDIO, ASSISTANT_OUTPUT
@@ -458,7 +458,7 @@ class AudioIntelligenceEngine:
                 target=self._wasapi_loopback_loop,
                 args=(device_index,),
                 daemon=True,
-                name="JerryWASAPILoopback",
+                name="AlfredWASAPILoopback",
             )
             self._loopback_thread.start()
             self._emit_status(f"Listening: {self.selected_device_name}")
@@ -466,7 +466,7 @@ class AudioIntelligenceEngine:
         elif mode == CaptureMode.MEET_TAB:
             self._emit_status("Waiting for Chrome Companion 'Listen to this Meet tab' click...")
 
-        self._asr_thread = threading.Thread(target=self._asr_worker_loop, daemon=True, name="JerryAudioASR")
+        self._asr_thread = threading.Thread(target=self._asr_worker_loop, daemon=True, name="AlfredAudioASR")
         self._asr_thread.start()
         return {"ok": True, "status": self._status_text, "device": self.selected_device_name}
 
@@ -650,7 +650,7 @@ class AudioIntelligenceEngine:
             return None
         ts = now if now is not None else time.monotonic()
 
-        # Drop self-echo from mixed playback during/just after JERRY TTS
+        # Drop self-echo from mixed playback during/just after ALFRED TTS
         if source in (AudioStreamSource.SYSTEM_AUDIO, AudioStreamSource.APP_AUDIO) and self._is_tts_echo(raw, ts):
             return None
 

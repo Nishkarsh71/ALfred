@@ -156,14 +156,41 @@ def coverage(text: str) -> float:
     return sum(1 for c in letters if to_latin(c)) / len(letters)
 
 
+# Optional Devanagari (Hindi) basic phoneme mapping so Hindi / Hinglish phrases
+# like "Main ALFRED hoon. Aap bataiye, main aapki kya madad karoon?" articulate
+# distinct lip closures, spreads, and roundings alongside audio analysis.
+_DEVANAGARI = {
+    "अ": "AA", "आ": "AA", "ा": "AA",
+    "इ": "I",  "ई": "I",  "ि": "I",  "ी": "I",
+    "उ": "U",  "ऊ": "U",  "ु": "U",  "ू": "U",
+    "ए": "E",  "ऐ": "E",  "े": "E",  "ै": "E",
+    "ओ": "O",  "औ": "O",  "ो": "O",  "ौ": "O",
+    "म": "MBP", "प": "MBP", "फ": "MBP", "ब": "MBP", "भ": "MBP",
+    "व": "FV",
+    "त": "TD", "थ": "TD", "द": "TD", "ध": "TD", "न": "TD",
+    "ट": "TD", "ठ": "TD", "ड": "TD", "ढ": "TD", "ण": "TD",
+    "ल": "L",
+    "र": "R",
+    "स": "S", "श": "S", "ष": "S", "च": "S", "छ": "S", "ज": "S", "झ": "S",
+    "क": "K", "ख": "K", "ग": "K", "घ": "K", "ह": "K",
+    "य": "I",
+}
+
+
 def text_to_visemes(text: str) -> list[tuple[str, float]]:
     """Split a line of speech into (viseme, duration-weight) pairs.
 
-    Returns [] for scripts whose written form does not reveal pronunciation, so
-    the caller falls back to the audio-only mouth instead of miming nonsense.
+    Supports Latin/Cyrillic/Greek scripts (via `to_latin`) AND Hindi/Devanagari
+    plus mixed Hinglish phrases. Returns [] for unsupported scripts so the caller
+    falls back cleanly to audio-only amplitude articulation.
     """
     s = (text or "").lower()
-    if coverage(s) < _MIN_COVERAGE:
+    # Count both Latin-reducible AND Devanagari characters for coverage
+    letters = [c for c in s if c.isalpha() or ("\u0900" <= c <= "\u097f")]
+    if not letters:
+        return []
+    mapped = sum(1 for c in letters if to_latin(c) or c in _DEVANAGARI)
+    if (mapped / len(letters)) < _MIN_COVERAGE:
         return []
 
     out: list[tuple[str, float]] = []
@@ -180,6 +207,14 @@ def text_to_visemes(text: str) -> list[tuple[str, float]]:
             if out and out[-1][0] != "REST":
                 out.append((out[-1][0], 0.35))
             i += 1
+            continue
+
+        if ch in _DEVANAGARI:
+            v = _DEVANAGARI[ch]
+            i += 1
+            if out and out[-1][0] == v:
+                continue
+            out.append((v, _DUR[v]))
             continue
 
         # Digraphs are an orthographic quirk of Latin spelling; check them on

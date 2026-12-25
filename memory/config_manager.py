@@ -52,8 +52,8 @@ def is_configured() -> bool:
 
 
 def get_assistant_name() -> str:
-    """Return the configured assistant name, or 'Jerry' if not set."""
-    return load_api_keys().get("assistant_name", "Jerry") or "Jerry"
+    """Return the configured assistant name, or 'Alfred' if not set."""
+    return load_api_keys().get("assistant_name", "Alfred") or "Alfred"
 
 
 def get_owner_name() -> str:
@@ -80,7 +80,7 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
         except Exception:
             data = {}
-    data["assistant_name"] = assistant_name.strip() or "Jerry"
+    data["assistant_name"] = assistant_name.strip() or "Alfred"
     data["user_name"] = user_name.strip()
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
 

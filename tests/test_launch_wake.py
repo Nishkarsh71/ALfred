@@ -1,5 +1,5 @@
 """
-Unit & integration tests for JERRY Windows 11 Desktop Lifecycle & Custom Voice Wake:
+Unit & integration tests for ALFRED Windows 11 Desktop Lifecycle & Custom Voice Wake:
   - Launch argument parsing (--fullscreen / --background / --settings precedence)
   - Custom wake phrase validation (empty, too short, common single-word, Devanagari warning)
   - Exact single-breath phrase + command segmentation (and zero match on old/unrelated phrases)

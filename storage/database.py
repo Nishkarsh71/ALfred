@@ -1,5 +1,5 @@
 """
-Thread-safe SQLite storage backend for JERRY's Adaptive Intelligence system.
+Thread-safe SQLite storage backend for ALFRED's Adaptive Intelligence system.
 
 Uses WAL journal mode, foreign-key enforcement, and a process-local RLock so
 background evaluation, audio/tool threads, and the Qt UI thread can safely

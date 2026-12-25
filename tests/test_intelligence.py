@@ -1,6 +1,6 @@
 """
 Comprehensive acceptance test suite covering ALL 10 Adaptive Intelligence &
-Reinforcement Learning requirements for JERRY.
+Reinforcement Learning requirements for ALFRED.
 """
 
 from __future__ import annotations

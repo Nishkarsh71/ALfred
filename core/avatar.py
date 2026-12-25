@@ -163,13 +163,13 @@ class HoloAvatar:
 
         # Precompute hood silhouette curves in head-local 3D space.
         # These move strictly with the head rotation matrix so the hood wraps
-        # naturally around JERRY's low-poly face.
+        # naturally around ALFRED's low-poly face.
         self._hood_pts_n = 36
         self._init_hood_geometry()
 
     def _init_hood_geometry(self) -> None:
         """Build snug, sculpted 3D anchor curves for the crimson cowl hood so it
-        hugs JERRY's low-poly head naturally like draped superhero fabric."""
+        hugs ALFRED's low-poly head naturally like draped superhero fabric."""
         n = self._hood_pts_n
         u = np.linspace(-1.0, 1.0, n, dtype=np.float32)  # -1 left, 0 crown, +1 right
         abs_u = np.abs(u)
