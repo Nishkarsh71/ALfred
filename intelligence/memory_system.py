@@ -86,7 +86,7 @@ class MemoryRanker:
         imp = max(0.0, min(1.0, float(importance)))
         conf = max(0.0, min(1.0, float(confidence)))
         age_days = max(0.0, (now - float(last_accessed)) / 86400.0)
-        rec = math.exp(-age_days / 30.0)  # smooth 30-day half-life decay
+        rec = math.exp(-age_days * math.log(2.0) / 30.0)  # true 30-day half-life decay
         use = min(1.0, math.log1p(max(0, int(usage_count))) / math.log1p(25))
         w = self.weights
         return (
@@ -416,7 +416,9 @@ class MemorySystem:
         self.db.execute(
             "INSERT INTO memory_vectors(memory_id, user_id, project_id, dim, vector_blob, "
             "model_name, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(memory_id) DO UPDATE SET vector_blob=excluded.vector_blob, "
+            "ON CONFLICT(memory_id) DO UPDATE SET user_id=excluded.user_id, "
+            "dim=excluded.dim, model_name=excluded.model_name, "
+            "vector_blob=excluded.vector_blob, "
             "project_id=excluded.project_id, updated_at=excluded.updated_at",
             (memory_id, user_id, project_id, EMBED_DIM, vec_to_blob(vec),
              self.embedder.model_name, now),
@@ -437,8 +439,8 @@ class MemorySystem:
 
         if project_id == "global":
             rows = self.db.query_all(
-                "SELECT * FROM memories WHERE user_id = ? AND superseded_by IS NULL "
-                "AND (expires_at IS NULL OR expires_at > ?)",
+                "SELECT * FROM memories WHERE user_id = ? AND project_id = 'global' "
+                "AND superseded_by IS NULL AND (expires_at IS NULL OR expires_at > ?)",
                 (user_id, now),
             )
         else:
@@ -478,7 +480,9 @@ class MemorySystem:
                     usage_count=r["usage_count"],
                     now=now,
                 )
-                if total >= min_score or (sim >= 0.25):
+                # Require genuine semantic/lexical relevance (prevents irrelevant fresh
+                # memories with sim=0.0 from scoring > 0.4 via recency+importance alone).
+                if (sim >= 0.12 and total >= min_score) or sim >= 0.28:
                     item = dict(r)
                     item["semantic_score"] = round(sim, 4)
                     item["score"] = round(total, 4)
@@ -489,13 +493,13 @@ class MemorySystem:
         scored.sort(key=lambda x: x["score"], reverse=True)
         top = scored[:max(1, limit)]
 
-        # Update access metadata only when not in private mode
-        if top and not self.privacy.private_mode:
-            for it in top:
-                self.db.execute(
-                    "UPDATE memories SET last_accessed=?, usage_count=usage_count+1 WHERE memory_id=?",
-                    (now, it["memory_id"]),
-                )
+        # Only bump usage metadata for genuinely relevant hits (batch in single txn)
+        relevant_ids = [it["memory_id"] for it in top if it.get("semantic_score", 0.0) >= 0.20]
+        if relevant_ids and not self.privacy.private_mode:
+            self.db.executemany(
+                "UPDATE memories SET last_accessed=?, usage_count=usage_count+1 WHERE memory_id=?",
+                [(now, mid) for mid in relevant_ids],
+            )
         return top
 
     # ── Edit / Delete / Forget (purges DB + vector + cache) ─────────────────

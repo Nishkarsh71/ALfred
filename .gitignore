@@ -1,4 +1,4 @@
-# ── MARK LIII — what never belongs in the repository ──────────────────────────
+# ── ALFRED — what never belongs in the repository ─────────────────────────────
 # Everything listed here is created by the app on first run. A fresh clone with
 # none of it present boots straight to the setup screen, which is the intended
 # first experience — so nothing here needs to be committed, and some of it must
@@ -24,10 +24,18 @@ config/whatsapp_web/
 
 # ── Personal data the assistant accumulates about you ─────────────────────────
 memory/long_term.json
+memory/long_term.json.bak
 memory/*.db
+memory/*.db-shm
+memory/*.db-wal
 storage/*.db
 storage/*.db-shm
 storage/*.db-wal
+config/*.bak
+config/*.tmp
+memory/*.tmp
+uploads/
+*_search.png
 config/wake_models/
 installer/output/
 

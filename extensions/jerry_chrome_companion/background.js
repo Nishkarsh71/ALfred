@@ -39,9 +39,11 @@ function sendToHost(obj) {
 }
 
 function sendPing() {
-  if (port) {
-    try { port.postMessage({ type: "ping" }); } catch (_) {}
+  if (!port) {
+    connectHost();
+    return;
   }
+  try { port.postMessage({ type: "ping" }); } catch (_) { port = null; }
 }
 setInterval(sendPing, 10000);
 

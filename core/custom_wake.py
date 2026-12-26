@@ -333,12 +333,10 @@ class CustomWakeEngine:
                     try:
                         from vosk import KaldiRecognizer, Model  # type: ignore
                         new_model = self._model if self._model_path == mpath else Model(str(mpath))
-                        # Open-vocabulary + phrase grammar lets us reject unrelated speech cleanly
-                        grammar = json.dumps(
-                            [normalize_phrase(p) for p in new_phrases] + ["[unk]"],
-                            ensure_ascii=False,
-                        )
-                        new_rec = KaldiRecognizer(new_model, SAMPLE_RATE, grammar)
+                        # Open-vocabulary recognizer allows single-breath commands
+                        # (e.g. "hey alfred open android studio") without turning trailing
+                        # speech into "[unk]".
+                        new_rec = KaldiRecognizer(new_model, SAMPLE_RATE)
                         new_rec.SetWords(True)
                         new_model_path = mpath
                         backend_note = f"vosk_ready:{mpath.name}"
@@ -359,7 +357,7 @@ class CustomWakeEngine:
             self._enabled = bool(enabled)
             self._ring_buf.clear()
             self._seen_ids.clear()
-            if load_backend:
+            if load_backend and (not enabled or new_rec is not None):
                 self._model = new_model
                 self._recognizer = new_rec
                 self._model_path = new_model_path
@@ -458,10 +456,17 @@ class CustomWakeEngine:
         if rec is None:
             return None
         try:
-            if rec.AcceptWaveform(pcm_bytes):
-                res = json.loads(rec.Result() or "{}")
-                txt = str(res.get("text", "") or "").strip()
-                if txt and txt != "[unk]":
+            with self._lock:
+                rec = self._recognizer
+                if rec is None:
+                    return None
+                done = rec.AcceptWaveform(pcm_bytes)
+                raw_res = rec.Result() if done else ""
+            if done:
+                res = json.loads(raw_res or "{}")
+                txt = str(res.get("text", "") or "").replace("[unk]", " ")
+                txt = " ".join(txt.split()).strip()
+                if txt and txt.lower() != "unk":
                     return self.process_transcript(txt)
         except Exception:
             pass

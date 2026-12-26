@@ -442,16 +442,25 @@ def get_bat_emblem():
     return _BAT_EMBLEM_PM
 
 
+_BAT_EMBLEM_CACHE: dict[tuple[int, int], QPixmap] = {}
+
+
 def draw_bat_emblem(p: QPainter, rect: QRectF, color: QColor | None = None) -> None:
-    """Draw the angular gold bat emblem cleanly inside `rect`."""
+    """Draw the angular gold bat emblem cleanly inside `rect` (cached per size)."""
     pm = get_bat_emblem()
     if pm is not None:
-        scaled = pm.scaled(
-            max(1, int(rect.width())),
-            max(1, int(rect.height())),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
+        key = (max(1, int(rect.width())), max(1, int(rect.height())))
+        scaled = _BAT_EMBLEM_CACHE.get(key)
+        if scaled is None:
+            scaled = pm.scaled(
+                key[0],
+                key[1],
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            if len(_BAT_EMBLEM_CACHE) > 24:
+                _BAT_EMBLEM_CACHE.clear()
+            _BAT_EMBLEM_CACHE[key] = scaled
         dx = rect.left() + (rect.width() - scaled.width()) / 2.0
         dy = rect.top() + (rect.height() - scaled.height()) / 2.0
         p.drawPixmap(QPointF(dx, dy), scaled)

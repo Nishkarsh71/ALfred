@@ -93,15 +93,30 @@ def _restore_from_trash(original: Path) -> str:
 _SAFE_ROOTS: list[Path] = [
     Path.home(),
 ]
+_PROTECTED_DIRS: tuple[Path, ...] = (
+    Path.home() / ".ssh",
+    Path.home() / ".gnupg",
+    Path.home() / ".aws",
+    (Path(__file__).resolve().parent.parent / "config"),
+    (Path(__file__).resolve().parent.parent / "storage"),
+)
+
 
 def _is_safe_path(target: Path) -> bool:
-    """Is the given path inside _SAFE_ROOTS? If not, reject the operation."""
+    """Is the given path inside _SAFE_ROOTS and not inside protected secret/DB dirs?"""
     try:
         resolved = target.resolve()
-        return any(
+        in_root = any(
             resolved == root.resolve() or resolved.is_relative_to(root.resolve())
             for root in _SAFE_ROOTS
         )
+        if not in_root:
+            return False
+        for prot in _PROTECTED_DIRS:
+            rp = prot.resolve()
+            if resolved == rp or resolved.is_relative_to(rp):
+                return False
+        return True
     except Exception:
         return False
 
@@ -379,14 +394,16 @@ def rename_file(path: str, name: str = "", new_name: str = "") -> str:
         if not new_name:
             return "No new name provided."
 
-        new_path = target.parent / new_name
+        new_path = (target.parent / new_name).resolve()
+        if not _is_safe_path(new_path):
+            return f"Access denied: destination '{new_name}' is outside allowed directories."
         if new_path.exists():
             return f"A file named '{new_name}' already exists here."
 
         old_path = target.resolve()
         target.rename(new_path)
         push_undo(f"renamed {old_path.name} to {new_name}",
-                  _undo_move(old_path, new_path.resolve()))
+                  _undo_move(old_path, new_path))
         return f"Renamed: {target.name} → {new_name}"
 
     except Exception as e:

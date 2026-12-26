@@ -139,7 +139,7 @@ def diagnose_tool(tool_name: str, expected_version: str = "",
             status = "shadowed"
             fix = f"Multiple install directories found ({len(distinct_dirs)}). First resolved: {resolved}"
 
-    if ide_exe and Path(ide_exe).casefold() != Path(resolved).casefold():
+    if ide_exe and str(Path(ide_exe)).casefold() != str(Path(resolved)).casefold():
         status = "mismatch"
         source = "ide"
         fix = f"IDE uses '{ide_exe}' while terminal uses '{resolved}'. Update project-local IDE setting instead of global PATH."

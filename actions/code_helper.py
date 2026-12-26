@@ -222,19 +222,28 @@ def _run_file(path: Path, args: list, timeout: int) -> str:
     if not interp:
         return f"No interpreter for {path.suffix}."
 
+    if isinstance(args, str):
+        import shlex as _shlex
+        try:
+            arg_list = _shlex.split(args, posix=(os.name != "nt"))
+        except Exception:
+            arg_list = args.split()
+    else:
+        arg_list = [str(a) for a in (args or [])]
+
     try:
         result = subprocess.run(
-            interp + [str(path)] + (args or []),
+            interp + [str(path)] + arg_list,
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             timeout=timeout, cwd=str(path.parent)
         )
         output = result.stdout.strip()
         error  = result.stderr.strip()
-        parts  = []
+        parts  = [f"Exit code: {result.returncode}"]
         if output: parts.append(f"Output:\n{output}")
         if error:  parts.append(f"Stderr:\n{error}")
-        return "\n\n".join(parts) if parts else "Executed with no output."
+        return "\n\n".join(parts)
 
     except subprocess.TimeoutExpired:
         return f"Timed out after {timeout}s."
@@ -543,14 +552,23 @@ def code_helper(
         timeout     : Execution timeout in seconds (default: 30)
     """
     p           = parameters or {}
-    action      = p.get("action", "auto").lower().strip()
-    description = p.get("description", "").strip()
-    language    = p.get("language", "python").strip()
-    output_path = p.get("output_path", "").strip()
-    file_path   = p.get("file_path", "").strip()
-    code        = p.get("code", "").strip()
-    args        = p.get("args", [])
-    timeout     = int(p.get("timeout", 30))
+    action      = str(p.get("action") or "auto").lower().strip()
+    description = str(p.get("description") or "").strip()
+    language    = str(p.get("language") or "python").strip()
+    output_path = str(p.get("output_path") or "").strip()
+    file_path   = str(p.get("file_path") or "").strip()
+    code        = str(p.get("code") or "").strip()
+    raw_args    = p.get("args", [])
+    if isinstance(raw_args, str):
+        args = raw_args.split() if raw_args.strip() else []
+    elif isinstance(raw_args, list):
+        args = [str(a) for a in raw_args]
+    else:
+        args = []
+    try:
+        timeout = max(1, min(300, int(p.get("timeout") or 30)))
+    except (TypeError, ValueError):
+        timeout = 30
 
     if action == "auto":
         action = _detect_intent(description, file_path, code)
@@ -594,7 +612,7 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "write | edit | explain | run | build | auto (default: auto)"
+                "description": "write | edit | explain | run | build | optimize | screen_debug | auto (default: auto)"
             },
             "description": {
                 "type": "STRING",
@@ -617,7 +635,8 @@ TOOL = {
                 "description": "Raw code string for explain"
             },
             "args": {
-                "type": "STRING",
+                "type": "ARRAY",
+                "items": {"type": "STRING"},
                 "description": "CLI arguments for run/build"
             },
             "timeout": {

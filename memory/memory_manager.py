@@ -1,8 +1,11 @@
 import json
-from datetime import datetime
-from threading import Lock
-from pathlib import Path
+import os
+import shutil
 import sys
+import tempfile
+from datetime import datetime
+from threading import RLock
+from pathlib import Path
 
 from core.local_nlp import bm25_scores, phrase_similarity, tokenize
 
@@ -15,8 +18,48 @@ def get_base_dir() -> Path:
 
 BASE_DIR         = get_base_dir()
 MEMORY_PATH      = BASE_DIR / "memory" / "long_term.json"
-_lock            = Lock()
+_lock            = RLock()
 MAX_VALUE_LENGTH = 380
+_VALID_CATEGORIES = {"identity", "preferences", "projects", "relationships", "wishes", "notes"}
+_privacy_checker = None
+
+
+def set_privacy_manager(privacy) -> None:
+    """Attach optional PrivacyManager so long_term.json respects Private Mode and redaction."""
+    global _privacy_checker
+    _privacy_checker = privacy
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2, ensure_ascii=False)
+    bak = path.with_suffix(path.suffix + ".bak")
+    if path.exists():
+        try:
+            if path.stat().st_size > 2:
+                shutil.copy2(path, bak)
+        except OSError:
+            pass
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.stem}_",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 # ── Why there are two very different numbers here ────────────────────────────
 #
@@ -55,22 +98,47 @@ def _empty_memory() -> dict:
         "notes":         {},
     }
 
-def load_memory() -> dict:
+def _load_memory_unlocked(for_write: bool = False) -> dict:
     if not MEMORY_PATH.exists():
         return _empty_memory()
+    try:
+        data = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            base = _empty_memory()
+            for key in base:
+                if key not in data or not isinstance(data[key], dict):
+                    data[key] = {}
+            return data
+        raise ValueError("long_term.json root is not an object")
+    except Exception as e:
+        bak = MEMORY_PATH.with_suffix(MEMORY_PATH.suffix + ".bak")
+        if bak.exists():
+            try:
+                restored = json.loads(bak.read_text(encoding="utf-8"))
+                if isinstance(restored, dict):
+                    base = _empty_memory()
+                    for key in base:
+                        if key not in restored or not isinstance(restored[key], dict):
+                            restored[key] = {}
+                    print(f"[Memory] Restored from backup after load error: {e}")
+                    return restored
+            except Exception:
+                pass
+        if for_write:
+            try:
+                if MEMORY_PATH.exists() and MEMORY_PATH.stat().st_size > 2:
+                    raise RuntimeError(
+                        f"Refusing to overwrite unreadable {MEMORY_PATH.name}: {e}"
+                    ) from e
+            except OSError:
+                raise
+        print(f"[Memory] Load error: {e}")
+        return _empty_memory()
+
+
+def load_memory() -> dict:
     with _lock:
-        try:
-            data = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                base = _empty_memory()
-                for key in base:
-                    if key not in data:
-                        data[key] = {}
-                return data
-            return _empty_memory()
-        except Exception as e:
-            print(f"[Memory] ⚠️ Load error: {e}")
-            return _empty_memory()
+        return _load_memory_unlocked(for_write=False)
 
 def _all_entries(memory: dict) -> list[tuple]:
     entries = []
@@ -95,17 +163,20 @@ def set_trim_notifier(fn) -> None:
 
 
 def _trim_to_limit(memory: dict) -> dict:
-    if len(json.dumps(memory, ensure_ascii=False)) <= MEMORY_MAX_CHARS:
+    total = len(json.dumps(memory, ensure_ascii=False))
+    if total <= MEMORY_MAX_CHARS:
         return memory
     entries = _all_entries(memory)
     entries.sort(key=lambda t: t[2].get("updated", "0000-00-00"))
     dropped = []
-    for cat, key, _ in entries:
-        if len(json.dumps(memory, ensure_ascii=False)) <= MEMORY_MAX_CHARS:
+    for cat, key, entry in entries:
+        if total <= MEMORY_MAX_CHARS:
             break
+        est = len(json.dumps({key: entry}, ensure_ascii=False)) + 2
         del memory[cat][key]
+        total -= est
         dropped.append(f"{cat}/{key}")
-        print(f"[Memory] 🗑️  Trimmed {cat}/{key}")
+        print(f"[Memory] Trimmed {cat}/{key}")
     if dropped and _trim_notifier:
         try:
             _trim_notifier(
@@ -119,13 +190,9 @@ def _trim_to_limit(memory: dict) -> dict:
 def save_memory(memory: dict) -> None:
     if not isinstance(memory, dict):
         return
-    memory = _trim_to_limit(memory)
-    MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _lock:
-        MEMORY_PATH.write_text(
-            json.dumps(memory, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        memory = _trim_to_limit(memory)
+        _atomic_write_json(MEMORY_PATH, memory)
 
 
 def _truncate_value(val: str) -> str:
@@ -134,10 +201,30 @@ def _truncate_value(val: str) -> str:
     return val
 
 
-def _recursive_update(target: dict, updates: dict) -> bool:
+def _privacy_allows_write(value: str) -> tuple[bool, str]:
+    pc = _privacy_checker
+    if pc is None:
+        return True, value
+    try:
+        if getattr(pc, "private_mode", False):
+            return False, ""
+        if hasattr(pc, "long_term_enabled") and not pc.long_term_enabled:
+            return False, ""
+        if hasattr(pc, "detect_secret"):
+            sec = pc.detect_secret(value)
+            if sec:
+                return False, ""
+    except Exception:
+        pass
+    return True, value
+
+
+def _recursive_update(target: dict, updates: dict, _depth: int = 0) -> bool:
     changed = False
     for key, value in updates.items():
         if value is None:
+            continue
+        if _depth == 0 and key not in _VALID_CATEGORIES and key not in ("monitors",):
             continue
         if isinstance(value, str) and not value.strip():
             continue
@@ -145,13 +232,17 @@ def _recursive_update(target: dict, updates: dict) -> bool:
             if key not in target or not isinstance(target[key], dict):
                 target[key] = {}
                 changed = True
-            if _recursive_update(target[key], value):
+            if _recursive_update(target[key], value, _depth + 1):
                 changed = True
         else:
-            new_val  = _truncate_value(str(value["value"] if isinstance(value, dict) else value))
-            entry    = {"value": new_val, "updated": datetime.now().strftime("%Y-%m-%d")}
+            raw_val = _truncate_value(str(value["value"] if isinstance(value, dict) else value))
+            if _depth <= 1 and key != "monitors":
+                allowed, raw_val = _privacy_allows_write(raw_val)
+                if not allowed:
+                    continue
+            entry    = {"value": raw_val, "updated": datetime.now().strftime("%Y-%m-%d")}
             existing = target.get(key, {})
-            if not isinstance(existing, dict) or existing.get("value") != new_val:
+            if not isinstance(existing, dict) or existing.get("value") != raw_val:
                 target[key] = entry
                 changed = True
     return changed
@@ -160,11 +251,13 @@ def _recursive_update(target: dict, updates: dict) -> bool:
 def update_memory(memory_update: dict) -> dict:
     if not isinstance(memory_update, dict) or not memory_update:
         return load_memory()
-    memory = load_memory()
-    if _recursive_update(memory, memory_update):
-        save_memory(memory)
-        print(f"[Memory] 💾 Saved: {list(memory_update.keys())}")
-    return memory
+    with _lock:
+        memory = _load_memory_unlocked(for_write=True)
+        if _recursive_update(memory, memory_update):
+            memory = _trim_to_limit(memory)
+            _atomic_write_json(MEMORY_PATH, memory)
+            print(f"[Memory] Saved: {list(memory_update.keys())}")
+        return memory
 
 def _entry_value(entry) -> str:
     """Accept both the {'value': ..., 'updated': ...} shape and a bare string,
@@ -349,7 +442,9 @@ def search_memory(query: str, limit: int = 8) -> str:
     rows: list[tuple[float, str, str, str]] = []
     for (cat, key, val, _tokens), score in zip(entries, scores):
         if words:
-            score += 2.0 * phrase_similarity(query, f"{_pretty(key)} {cat}")
+            # Match key (not category word alone) to prevent "note"/"project" spam.
+            key_boost = phrase_similarity(query, _pretty(key))
+            score += 1.5 * key_boost
         else:
             score = 1.0
         if score > 0:
@@ -398,13 +493,14 @@ def remember(key: str, value: str, category: str = "notes") -> str:
 
 
 def forget(key: str, category: str = "notes") -> str:
-    memory = load_memory()
-    cat    = memory.get(category, {})
-    if key in cat:
-        del cat[key]
-        memory[category] = cat
-        save_memory(memory)
-        return f"Forgotten: {category}/{key}"
+    with _lock:
+        memory = _load_memory_unlocked(for_write=True)
+        cat    = memory.get(category, {})
+        if isinstance(cat, dict) and key in cat:
+            del cat[key]
+            memory[category] = cat
+            _atomic_write_json(MEMORY_PATH, memory)
+            return f"Forgotten: {category}/{key}"
     return f"Not found: {category}/{key}"
 
 
@@ -421,25 +517,44 @@ def save_session_summary(summary: str, language: str = "") -> None:
     summary = (summary or "").strip()
     if not summary:
         return
-    memory   = load_memory()
-    sessions = memory.get("sessions", [])
-    if not isinstance(sessions, list):
-        sessions = []
-    entry: dict = {
-        "date":    datetime.now().strftime("%Y-%m-%d"),
-        "summary": summary[:280],
-    }
-    if language:
-        entry["language"] = language
-    sessions.append(entry)
-    memory["sessions"] = sessions[-_SESSION_MAX:]
+    if _privacy_checker is not None:
+        try:
+            if getattr(_privacy_checker, "private_mode", False):
+                return
+            if hasattr(_privacy_checker, "detect_secret") and _privacy_checker.detect_secret(summary):
+                return
+        except Exception:
+            pass
     with _lock:
-        MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        MEMORY_PATH.write_text(
-            json.dumps(memory, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-    print(f"[Memory] 📝 Session saved ({entry['date']}): {summary[:60]}…")
+        memory   = _load_memory_unlocked(for_write=True)
+        sessions = memory.get("sessions", [])
+        if not isinstance(sessions, list):
+            sessions = []
+        # Deduplicate identical consecutive summary on same day
+        today = datetime.now().strftime("%Y-%m-%d")
+        trimmed = summary[:280]
+        if sessions and isinstance(sessions[-1], dict) and sessions[-1].get("summary") == trimmed:
+            return
+        entry: dict = {
+            "date":    today,
+            "summary": trimmed,
+        }
+        if language:
+            entry["language"] = language
+        sessions.append(entry)
+        memory["sessions"] = sessions[-_SESSION_MAX:]
+        _atomic_write_json(MEMORY_PATH, memory)
+    print(f"[Memory] Session saved ({entry['date']}): {summary[:60]}…")
+
+
+def peek_last_session() -> dict | None:
+    """Return the most recent session entry without removing it."""
+    with _lock:
+        memory = _load_memory_unlocked(for_write=False)
+        sessions = memory.get("sessions", [])
+        if not isinstance(sessions, list) or not sessions:
+            return None
+        return dict(sessions[-1]) if isinstance(sessions[-1], dict) else None
 
 
 def pop_last_session() -> dict | None:
@@ -451,17 +566,14 @@ def pop_last_session() -> dict | None:
         if not MEMORY_PATH.exists():
             return None
         try:
-            memory   = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
+            memory   = _load_memory_unlocked(for_write=True)
             sessions = memory.get("sessions", [])
             if not isinstance(sessions, list) or not sessions:
                 return None
-            entry = sessions.pop()          # remove the last entry
+            entry = sessions.pop()
             memory["sessions"] = sessions
-            MEMORY_PATH.write_text(
-                json.dumps(memory, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            _atomic_write_json(MEMORY_PATH, memory)
             return entry
         except Exception as e:
-            print(f"[Memory] ⚠️ pop_last_session error: {e}")
+            print(f"[Memory] pop_last_session error: {e}")
             return None

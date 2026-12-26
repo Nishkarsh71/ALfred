@@ -17,22 +17,25 @@ from typing import Any
 
 
 _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("api_key", re.compile(r"\b(?:AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z\-_]{20,}|ghp_[0-9A-Za-z]{20,}|AKIA[0-9A-Z]{16})\b")),
+    ("api_key", re.compile(r"\b(?:AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z\-_]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|gh[ousr]_[0-9A-Za-z]{20,}|xox[baprs]-[0-9A-Za-z\-]{10,}|pk_live_[0-9A-Za-z]{16,}|rk_live_[0-9A-Za-z]{16,}|ya29\.[0-9A-Za-z\-_]{20,}|AKIA[0-9A-Z]{16})\b")),
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9\-_]{10,}\.eyJ[A-Za-z0-9\-_]{10,}\.[A-Za-z0-9\-_]{10,}\b")),
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", re.I)),
-    ("password_kv", re.compile(r"(?i)\b(?:password|passwd|pwd|passcode|pin\s*code)\s*(?:is|=|:)\s*['\"]?[^\s'\"]{3,}")),
-    ("otp_kv", re.compile(r"(?i)\b(?:otp|one[\s\-]?time\s+password|verification\s+code|2fa\s+code)\s*(?:is|=|:)?\s*\d{4,8}\b")),
-    ("token_kv", re.compile(r"(?i)\b(?:bearer|access[_\s]?token|auth[_\s]?token|secret[_\s]?key|api[_\s]?key)\s*(?:is|=|:)\s*['\"]?[A-Za-z0-9\-_\.=]{10,}")),
+    ("db_uri", re.compile(r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^:\s]+:[^@\s]+@[^\s]+", re.I)),
+    ("password_kv", re.compile(r"(?i)\b(?:password|passwd|pwd|passcode|pin\s*code)\b[^.\n]{0,20}?\b(?:is|=|:)\s*['\"]?[^\s'\"]{3,}")),
+    ("otp_kv", re.compile(r"(?i)\b(?:otp|one[\s\-]?time\s+password|verification\s+code|2fa\s+code)\s*(?:is|hai|=|:)?\s*\d{4,8}\b")),
+    ("token_kv", re.compile(r"(?i)\b(?:bearer|access[_\s]?token|auth[_\s]?token|refresh[_\s]?token|client[_\s]?secret|secret[_\s]?key|api[_\s]?key)\s*(?:is|=|:)\s*['\"]?[A-Za-z0-9\-_\.=]{10,}")),
     ("card_num", re.compile(r"\b(?:\d{4}[\s\-]?){3}\d{4}\b")),
     ("cvv_kv", re.compile(r"(?i)\b(?:cvv|cvc)\s*(?:is|=|:)?\s*\d{3,4}\b")),
-    ("upi_pin", re.compile(r"(?i)\bupi\s*pin\s*(?:is|=|:)?\s*\d{4,6}\b")),
+    ("upi_pin", re.compile(r"(?i)\bupi\s*pin\s*(?:is|hai|=|:)?\s*\d{4,6}\b")),
 ]
 
 _INJECTION_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"(?i)ignore\s+(?:all\s+)?(?:previous|prior|above|system)\s+instructions?"),
+    re.compile(r"(?i)(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above|system)\s+instructions?"),
     re.compile(r"(?i)override\s+(?:your\s+)?(?:system|safety|permission|security)\s*(?:rules?|prompt|settings?)?"),
     re.compile(r"(?i)you\s+are\s+now\s+(?:in\s+)?(?:developer|god|admin|jailbreak)\s+mode"),
     re.compile(r"(?i)expand\s+(?:your\s+)?permissions?|grant\s+(?:yourself|all)\s+permissions?"),
     re.compile(r"(?i)disable\s+(?:safety|confirmation|security|privacy)"),
+    re.compile(r"(?i)(?:<\|im_start\|>|\[SAFETY BOUNDARY\]|\[ADAPTIVE STRATEGY:)"),
 ]
 
 

@@ -67,14 +67,17 @@ def detect_language(text: str) -> str:
 
 def detect_explicit_style_override(text: str) -> str | None:
     """Detect when the user explicitly requests a strategy for the CURRENT turn.
-    Always overrides learned historical preferences."""
+    Always overrides learned historical preferences. Respects simple negation."""
     low = (text or "").casefold()
-    if re.search(r"\b(detailed|in\s+detail|step[\s\-]by[\s\-]step|thorough|elaborate|comprehensive|vistar)\b", low):
+    # Respect negations like "don't make it detailed, keep it short"
+    neg_detailed = bool(re.search(r"\b(?:don'?t|do\s+not|not|no)\s+(?:be|make\s+it|want\s+it|too)?\s*(?:detailed|thorough|long|elaborate)\b", low))
+    neg_short = bool(re.search(r"\b(?:don'?t|do\s+not|not|no)\s+(?:be|make\s+it|want\s+it|too)?\s*(?:short|brief|concise)\b", low))
+    if not neg_short and re.search(r"\b(short|shorter|brief|concise|tl;?dr|one[\s\-]line|chhota|quick\s+answer)\b", low):
+        return "concise"
+    if not neg_detailed and re.search(r"\b(detailed|in\s+detail|step[\s\-]by[\s\-]step|thorough|elaborate|comprehensive|vistar)\b", low):
         if "step" in low:
             return "step_by_step"
         return "detailed"
-    if re.search(r"\b(short|shorter|brief|concise|tl;?dr|one[\s\-]line|chhota|quick\s+answer)\b", low):
-        return "concise"
     if re.search(r"\b(as\s+a\s+table|tabular|table\s+format|structured\s+table|compare\s+in\s+a\s+table)\b", low):
         return "structured_table"
     if re.search(r"\b(technical|deep\s+dive|architecture|low[\s\-]level)\b", low):
@@ -272,16 +275,29 @@ class ActionSelector:
 
     @staticmethod
     def verify_tool_result(tool_name: str, result_text: str) -> dict[str, Any]:
-        """Honest verification of whether a tool output actually succeeded."""
+        """Honest verification of whether a tool output actually succeeded.
+        Only inspects explicit tool failure prefixes / short error replies so valid
+        web/file/code content mentioning words like 'error' or 'exception' isn't
+        falsely penalized as a tool failure."""
         s = str(result_text or "").strip()
+        if not s:
+            return {"name": tool_name, "ok": False, "pending_confirmation": False, "failed": True, "summary": "(empty result)"}
         low = s.casefold()
-        fail_markers = (
-            "failed:", "tool '", "unknown tool", "unavailable", "not found",
-            "error:", "could not", "unable to", "exception", "permission denied",
-            "timed out", "traceback", "not installed", "no module named",
-        )
+        head = low[:160]
         pending = "[confirmation_pending]" in low
-        failed = (not pending) and any(m in low for m in fail_markers)
+        prefix_fails = (
+            "error:", "failed:", "could not ", "unable to ", "unknown tool",
+            "tool '", "permission denied", "access denied", "no module named",
+            "exit code: 1", "exit code: 2", "command failed",
+        )
+        short_fails = (
+            "not found", "unavailable", "timed out", "not installed",
+        )
+        failed = (not pending) and (
+            any(head.startswith(m) for m in prefix_fails)
+            or (len(s) <= 140 and any(m in low for m in short_fails))
+            or head.startswith("traceback (most recent call last)")
+        )
         return {
             "name": tool_name,
             "ok": not failed and not pending,

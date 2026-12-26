@@ -123,6 +123,8 @@ class ChromeBridgeServer:
     def _handle_client(self, conn: socket.socket) -> None:
         buf = b""
         authed = False
+        _max_buf = 2 * 1024 * 1024  # 2 MB cap prevents local OOM DoS
+        self._send_lock = getattr(self, "_send_lock", threading.Lock())
         try:
             conn.settimeout(1.0)
             while self._running:
@@ -133,6 +135,8 @@ class ChromeBridgeServer:
                 if not chunk:
                     break
                 buf += chunk
+                if len(buf) > _max_buf:
+                    return
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
                     if not line:
@@ -141,14 +145,24 @@ class ChromeBridgeServer:
                         msg = json.loads(line.decode("utf-8"))
                     except Exception:
                         continue
+                    if not isinstance(msg, dict):
+                        continue
                     if not authed:
-                        if msg.get("token") != self._token:
+                        tok = msg.get("token")
+                        if not isinstance(tok, str) or not secrets.compare_digest(tok, self._token):
                             return
                         authed = True
+                        prev_sock = None
                         with self._lock:
+                            prev_sock = self._client_sock
                             self._client_sock = conn
                             self._client_connected = True
                             self._last_heartbeat = time.monotonic()
+                        if prev_sock is not None and prev_sock is not conn:
+                            try:
+                                prev_sock.close()
+                            except Exception:
+                                pass
                         continue
                     self._dispatch_incoming(msg)
         finally:
@@ -193,7 +207,10 @@ class ChromeBridgeServer:
                     self._active_meet_meta.clear()
             return
         if mtype == "meet_pcm":
-            seq = int(msg.get("seq", -1))
+            try:
+                seq = int(msg.get("seq", -1))
+            except (TypeError, ValueError):
+                seq = -1
             with self._lock:
                 if seq >= 0 and seq <= self._seq_seen:
                     return  # Drop duplicate/out-of-order frame
@@ -243,8 +260,12 @@ class ChromeBridgeServer:
             if sock is None:
                 return {"ok": False, "status": "CONNECTOR_REQUIRED", "message": "Companion disconnected."}
             self._pending[cid] = (ev, box)
+        if not hasattr(self, "_send_lock"):
+            self._send_lock = threading.Lock()
         try:
-            sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+            data = (json.dumps(payload) + "\n").encode("utf-8")
+            with self._send_lock:
+                sock.sendall(data)
         except OSError as e:
             with self._lock:
                 self._pending.pop(cid, None)

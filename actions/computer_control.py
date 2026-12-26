@@ -664,8 +664,7 @@ def computer_control(
             return f"Element not found on screen: '{desc}'"
 
         if action == "wait":
-            secs = float(params.get("seconds", 1.0))
-            secs = min(secs, 30.0)
+            secs = max(0.0, min(float(params.get("seconds", 1.0)), 30.0))
             time.sleep(secs)
             return f"Waited {secs}s"
 
@@ -694,12 +693,11 @@ def computer_control(
             return result
 
         if action == "user_data":
-            field   = params.get("field", "name")
+            field   = str(params.get("field") or "name").strip()
             profile = _user_profile()
             value   = profile.get(field, "")
             if not value:
-                value = _random_data(field)
-                print(f"[ComputerControl] ⚠️ No '{field}' in memory, using random: {value}")
+                return f"No '{field}' is stored in memory."
             return value
 
         return f"Unknown action: '{action}'"

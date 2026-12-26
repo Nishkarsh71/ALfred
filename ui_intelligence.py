@@ -391,7 +391,10 @@ class IntelligenceOverlay(QWidget):
         if not cur:
             return
         mid = cur.data(Qt.ItemDataRole.UserRole)
-        new_txt, ok = QInputDialog.getText(self, "Edit Memory", "Updated content:")
+        existing = cur.text()
+        if "— " in existing:
+            existing = existing.split("— ", 1)[1].strip()
+        new_txt, ok = QInputDialog.getText(self, "Edit Memory", "Updated content:", text=existing)
         if ok and new_txt.strip():
             if not self._intel.memory.edit_memory(mid, new_txt.strip()):
                 QMessageBox.warning(self, "Edit Blocked", "Rejected (empty or sensitive content).")

@@ -139,34 +139,20 @@ def _ensure_network_access(port: int) -> None:
             except Exception:
                 return False
 
-        need_port    = not _netsh_rule_exists(port_rule)
-        need_prog    = not _netsh_rule_exists(prog_rule)
-        need_private = _network_is_public()
+        need_port = not _netsh_rule_exists(port_rule)
+        if not need_port:
+            return  # port rule already configured; do NOT downgrade Public Wi-Fi to Private!
 
-        if not need_port and not need_prog and not need_private:
-            return  # already fully configured
-
-        # Build a .bat file — netsh + powershell, runs fast when elevated
-        bat_lines = ["@echo off"]
-        if need_private:
-            bat_lines.append(
-                'powershell -NoProfile -NonInteractive -Command "'
-                'Get-NetConnectionProfile | '
-                "Where-Object {$_.NetworkCategory -eq 'Public'} | "
-                'Set-NetConnectionProfile -NetworkCategory Private"'
-            )
-        if need_port:
-            bat_lines.append(
+        # Build a .bat file strictly scoping inbound access to this port on Private profiles only
+        # (never flips Public café/airport Wi-Fi to Private and never opens all ports for python.exe).
+        bat_lines = [
+            "@echo off",
+            (
                 f'netsh advfirewall firewall add rule '
-                f'name="{port_rule}" protocol=TCP dir=in '
-                f'localport={port} action=allow'
-            )
-        if need_prog:
-            bat_lines.append(
-                f'netsh advfirewall firewall add rule '
-                f'name="{prog_rule}" dir=in action=allow '
-                f'program="{py_exe}" enable=yes'
-            )
+                f'name="{port_rule}" protocol=TCP dir=in profile=private '
+                f'localport={int(port)} action=allow'
+            ),
+        ]
 
         bat_body = "\r\n".join(bat_lines) + "\r\n"
         fd, bat_path = tempfile.mkstemp(suffix=".bat", prefix="alfred_fw_")
@@ -183,7 +169,7 @@ def _ensure_network_access(port: int) -> None:
         # ── Try running directly (succeeds when already admin) ────────────────
         try:
             r = subprocess.run(
-                [bat_path], capture_output=True, timeout=8, shell=True
+                ["cmd.exe", "/c", bat_path], capture_output=True, timeout=8, shell=False
             )
             if r.returncode == 0:
                 print(f"[Dashboard] Firewall configured for port {port}.")
@@ -248,11 +234,15 @@ def _ensure_network_access(port: int) -> None:
             if py in listed.stdout:
                 return  # already allowed
 
+            import shlex
+            q_ctl = shlex.quote(fw_ctl)
+            q_py = shlex.quote(py)
             print("[Dashboard] One-time network setup — enter your password in the macOS dialog.")
+            shell_cmd = f"{q_ctl} --add {q_py} && {q_ctl} --unblockapp {q_py}"
+            safe_applescript = shell_cmd.replace("\\", "\\\\").replace('"', '\\"')
             subprocess.run(
                 ["osascript", "-e",
-                 f'do shell script "{fw_ctl} --add {py} && {fw_ctl} --unblockapp {py}"'
-                 f' with administrator privileges'],
+                 f'do shell script "{safe_applescript}" with administrator privileges'],
                 timeout=60,
             )
         except Exception:
@@ -565,24 +555,62 @@ class DashboardServer:
                     .replace("__PORT__", str(PORT)))
             return HTMLResponse(html)
 
+        @app.middleware("http")
+        async def _security_headers(request: Request, call_next):
+            resp = await call_next(request)
+            resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+            resp.headers.setdefault("X-Frame-Options", "DENY")
+            resp.headers.setdefault("Referrer-Policy", "no-referrer")
+            resp.headers.setdefault("Cache-Control", "no-store")
+            return resp
+
+        _failed_logins: dict[str, list[float]] = {}
+
+        def _rate_limited(ip: str) -> bool:
+            now_ts = time.time()
+            hits = [t for t in _failed_logins.get(ip, []) if now_ts - t < 60.0]
+            _failed_logins[ip] = hits
+            return len(hits) >= 8
+
+        def _record_login_fail(ip: str) -> None:
+            hits = _failed_logins.setdefault(ip, [])
+            hits.append(time.time())
+
         @app.post("/login")
         async def login(req: Request):
-            body    = await req.json()
+            client_ip = req.client.host if req.client else "unknown"
+            if _rate_limited(client_ip):
+                return JSONResponse(
+                    {"ok": False, "error": "Too many attempts. Try again in 1 minute."},
+                    status_code=429,
+                )
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400)
             entered = str(body.get("pin", "")).strip().upper()
             now     = time.time()
-            if entered in self._pending_keys and self._pending_keys[entered] > now:
-                del self._pending_keys[entered]          # one-time use
+            matched_key = None
+            for k, exp in list(self._pending_keys.items()):
+                if exp <= now:
+                    self._pending_keys.pop(k, None)
+                    continue
+                if secrets.compare_digest(k, entered):
+                    matched_key = k
+            if matched_key is not None:
+                del self._pending_keys[matched_key]      # one-time use
+                _failed_logins.pop(client_ip, None)
                 tok = secrets.token_urlsafe(32)
                 self._tokens.add(tok)
-                self._token_keys[tok] = entered
-                self._aes_key(entered)                   # pre-derive & cache
+                self._token_keys[tok] = matched_key
+                self._aes_key(matched_key)               # pre-derive & cache
                 if self._connect_callback:
                     self._connect_callback()
                 asyncio.create_task(self.broadcast(
                     {"type": "sys", "text": "Remote connection established."}
                 ))
-                # Bearer token in response body — no cookies needed (works on any browser/HTTP)
                 return JSONResponse({"ok": True, "token": tok})
+            _record_login_fail(client_ip)
             return JSONResponse({"ok": False, "error": "Invalid or expired key"},
                                 status_code=401)
 
@@ -590,6 +618,7 @@ class DashboardServer:
         async def auto_login(key: str = ""):
             """QR code target — validates one-time key, creates session, redirects phone."""
             now = time.time()
+            key = (key or "").strip().upper()
             if not key or key not in self._pending_keys or self._pending_keys[key] <= now:
                 return HTMLResponse("""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width">
@@ -600,7 +629,7 @@ class DashboardServer:
 </style></head>
 <body><div><h2>Link Expired</h2>
 <p>Press <strong style="color:#dde3ed">Remote Control</strong> in ALFRED to get a new QR code.</p>
-</div></body></html>""")
+</div></body></html>""", status_code=401)
 
             del self._pending_keys[key]
             tok     = secrets.token_urlsafe(32)
@@ -657,18 +686,27 @@ class DashboardServer:
 
         @app.post("/api/revoke-devices")
         async def revoke_devices(req: Request):
-            """Invalidate all persistent device tokens (admin action)."""
+            """Invalidate all persistent device tokens and active bearer tokens."""
             if not _auth(req):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
             count = len(self._device_sessions)
+            tok_count = len(self._tokens)
             self._device_sessions.clear()
-            return JSONResponse({"ok": True, "revoked": count})
+            self._tokens.clear()
+            self._token_keys.clear()
+            self._aes_cache.clear()
+            return JSONResponse({"ok": True, "revoked": count, "tokens_revoked": tok_count})
 
         @app.post("/api/command")
         async def command(req: Request):
             if not _auth(req):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            body  = await req.json()
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "Invalid payload"}, status_code=400)
             token = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
             enc   = body.get("enc", "")
             if enc:
@@ -801,9 +839,12 @@ class DashboardServer:
             tok = token.strip()
             if not tok or tok not in self._tokens:
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            safe = re.sub(r'[/\\]', '', filename)
-            path = self._uploads_dir / safe
-            if not path.exists() or not path.is_file():
+            safe = Path(filename).name
+            if not safe or safe in (".", "..") or ":" in safe:
+                return JSONResponse({"error": "Invalid filename"}, status_code=400)
+            base_dir = self._uploads_dir.resolve()
+            path = (base_dir / safe).resolve()
+            if not path.is_relative_to(base_dir) or not path.exists() or not path.is_file():
                 return JSONResponse({"error": "Not found"}, status_code=404)
             return FileResponse(str(path), filename=safe)
 

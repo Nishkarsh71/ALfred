@@ -223,11 +223,13 @@ _PLATFORM_MAP = [
 
 
 def _resolve_platform(platform_str: str):
-    key = platform_str.lower().strip()
+    import re as _re
+    key = (platform_str or "").lower().strip()
+    tokens = set(_re.findall(r"[a-z0-9]+", key))
     for keywords, handler in _PLATFORM_MAP:
-        if any(k in key for k in keywords):
+        if any(k in tokens or key == k for k in keywords):
             return handler
-    return lambda r, m: _desktop_send(platform_str.strip().title(), r, m)
+    return lambda r, m: _desktop_send((platform_str or "App").strip().title(), r, m)
 
 
 def send_message(
@@ -237,9 +239,9 @@ def send_message(
     session_memory=None,
 ) -> str:
     params       = parameters or {}
-    receiver     = params.get("receiver", "").strip()
-    message_text = params.get("message_text", "").strip()
-    platform     = params.get("platform", "whatsapp").strip()
+    receiver     = str(params.get("receiver") or "").strip()
+    message_text = str(params.get("message_text") or "").strip()
+    platform     = str(params.get("platform") or "whatsapp").strip()
 
     if not receiver:
         return "Please specify a recipient."

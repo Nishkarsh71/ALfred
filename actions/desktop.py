@@ -81,24 +81,12 @@ def _build_sandbox() -> dict:
 
 
 def _execute_generated_code(code: str, player=None) -> str:
-    if not code or code.strip() == "UNSAFE":
-        return "This action cannot be performed safely."
-
-    # Kod temizleme
-    if code.startswith("```"):
-        lines = code.split("\n")
-        code  = "\n".join(lines[1:-1]).strip()
-
-    sandbox      = _build_sandbox()
-    output_lines = []
-    sandbox["__builtins__"]["print"] = lambda *a: output_lines.append(" ".join(str(x) for x in a))
-
-    try:
-        exec(compile(code, "<alfred_desktop>", "exec"), sandbox)
-        return "\n".join(output_lines) if output_lines else "Done."
-    except Exception as e:
-        print(f"[Desktop] Exec error: {e}\nCode:\n{code[:300]}")
-        return f"Execution error: {e}"
+    """Arbitrary LLM-generated exec() is disabled for safety. Use explicit actions instead."""
+    return (
+        "Arbitrary generated Python execution is disabled for security. "
+        "Please use a supported desktop action: wallpaper, wallpaper_url, "
+        "current_wallpaper, organize, clean, list, or stats."
+    )
 
 
 def _ask_gemini_for_desktop_action(task: str) -> str:
@@ -163,28 +151,37 @@ def set_wallpaper(image_path: str) -> str:
     try:
         if _OS == "Windows":
             import ctypes
+            target_path = path
             if path.suffix.lower() in {".webp", ".png"}:
                 try:
                     from PIL import Image
-                    bmp_path = Path(tempfile.mktemp(suffix=".bmp"))
-                    Image.open(path).convert("RGB").save(bmp_path, "BMP")
-                    path = bmp_path
+                    cache_dir = Path(tempfile.gettempdir()) / "alfred_wallpapers"
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    bmp_path = cache_dir / "current_wallpaper.bmp"
+                    with Image.open(path) as img:
+                        img.convert("RGB").save(bmp_path, "BMP")
+                    target_path = bmp_path
                 except ImportError:
-                    pass 
-            ctypes.windll.user32.SystemParametersInfoW(20, 0, str(path), 3)
+                    pass
+            ok = ctypes.windll.user32.SystemParametersInfoW(20, 0, str(target_path), 3)
+            if not ok:
+                return f"Windows rejected wallpaper change for: {path.name}"
             return f"Wallpaper set: {path.name}"
 
         elif _OS == "Darwin":
+            safe_p = str(path).replace("\\", "\\\\").replace('"', '\\"')
             script = (
                 f'tell application "System Events" to tell every desktop to '
-                f'set picture to POSIX file "{path}"'
+                f'set picture to POSIX file "{safe_p}"'
             )
-            subprocess.run(["osascript", "-e", script], capture_output=True)
+            res = subprocess.run(["osascript", "-e", script], capture_output=True)
+            if res.returncode != 0:
+                return f"Could not set wallpaper: {res.stderr.decode(errors='replace').strip()}"
             return f"Wallpaper set: {path.name}"
 
         else:
             desktop_env = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
-            uri = f"file://{path}"
+            uri = path.resolve().as_uri()
 
             if "gnome" in desktop_env or "unity" in desktop_env:
                 subprocess.run([
@@ -197,14 +194,14 @@ def set_wallpaper(image_path: str) -> str:
                 ], capture_output=True)
 
             elif "kde" in desktop_env:
-                # KDE Plasma
+                safe_uri = json.dumps(uri)
                 script = f"""
 var allDesktops = desktops();
 for (var i = 0; i < allDesktops.length; i++) {{
     d = allDesktops[i];
     d.wallpaperPlugin = "org.kde.image";
     d.currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
-    d.writeConfig("Image", "file://{path}");
+    d.writeConfig("Image", {safe_uri});
 }}
 """
                 subprocess.run(
@@ -239,16 +236,22 @@ for (var i = 0; i < allDesktops.length; i++) {{
 
 def set_wallpaper_from_url(url: str) -> str:
     try:
+        from urllib.parse import urlparse
         import urllib.request
-        suffix = Path(url.split("?")[0]).suffix or ".jpg"
-        tmp    = Path(tempfile.mktemp(suffix=suffix))
-        urllib.request.urlretrieve(url, str(tmp))
-        result = set_wallpaper(str(tmp))
-        try:
-            tmp.unlink()
-        except Exception:
-            pass
-        return result
+        parsed = urlparse((url or "").strip())
+        if parsed.scheme not in ("http", "https"):
+            return "Only http:// and https:// wallpaper URLs are allowed."
+        suffix = Path(parsed.path).suffix.lower()
+        if suffix not in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}:
+            suffix = ".jpg"
+        cache_dir = Path(tempfile.gettempdir()) / "alfred_wallpapers"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        dest = cache_dir / f"downloaded_wallpaper{suffix}"
+        req = urllib.request.Request(url, headers={"User-Agent": "ALFRED/2.1"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read(25 * 1024 * 1024)  # 25 MB safety cap
+        dest.write_bytes(data)
+        return set_wallpaper(str(dest))
     except Exception as e:
         return f"Could not download wallpaper: {e}"
 
@@ -257,11 +260,10 @@ def get_current_wallpaper() -> str:
     try:
         if _OS == "Windows":
             import winreg
-            key = winreg.OpenKey(
+            with winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop"
-            )
-            val, _ = winreg.QueryValueEx(key, "Wallpaper")
-            winreg.CloseKey(key)
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "Wallpaper")
             return f"Current wallpaper: {val}"
 
         elif _OS == "Darwin":
@@ -463,19 +465,16 @@ def desktop_control(
             actual_task = task or params.get("description", "")
             if not actual_task:
                 return "Please describe what you want to do on the desktop."
-
-            print(f"[Desktop] Asking Gemini: {actual_task}")
-            if player:
-                player.write_log("[Desktop] Generating action...")
-
-            code = _ask_gemini_for_desktop_action(actual_task)
-            return _execute_generated_code(code, player=player)
+            return (
+                "Arbitrary generated desktop code execution is disabled for security. "
+                "Use wallpaper, wallpaper_url, current_wallpaper, organize, clean, list, or stats."
+            )
 
         else:
-            if action:
-                code = _ask_gemini_for_desktop_action(action)
-                return _execute_generated_code(code, player=player)
-            return "No action or task specified."
+            return (
+                f"Unknown desktop action '{action}'. Supported actions: "
+                "wallpaper, wallpaper_url, current_wallpaper, organize, clean, list, stats."
+            )
 
     except Exception as e:
         print(f"[Desktop] Error: {e}")

@@ -172,9 +172,13 @@ class LinUCBPolicy:
 
     def _save_snapshot(self, note: str = "", new_version: bool = False) -> str:
         if new_version:
-            existing_n = self.db.query_one("SELECT COUNT(*) AS n FROM policy_versions")
-            n = int(existing_n["n"]) if existing_n else 0
-            self.version_id = f"v{n + 1}"
+            rows = self.db.query_all("SELECT version_id FROM policy_versions")
+            max_n = 0
+            for r in rows:
+                vid = str(r.get("version_id") or "")
+                if vid.startswith("v") and vid[1:].isdigit():
+                    max_n = max(max_n, int(vid[1:]))
+            self.version_id = f"v{max_n + 1}"
             self.db.execute("UPDATE policy_versions SET is_active = 0")
         metrics = {
             "total_updates": sum(self.counts.values()),

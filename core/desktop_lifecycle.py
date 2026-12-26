@@ -165,14 +165,16 @@ def get_windows_desktop_dir() -> Path:
 
 def resolve_app_executable() -> tuple[str, str, str]:
     """Return (target_exe, default_args, working_dir) for the current install.
-    Prefers a frozen GUI executable (`Jerry.exe`) when packaged."""
+    Prefers a frozen GUI executable (`Alfred.exe`) when packaged."""
     if getattr(sys, "frozen", False):
         exe = Path(sys.executable).resolve()
         return str(exe), "--fullscreen", str(exe.parent)
 
-    # Check if a packaged dist/Alfred/Jerry.exe exists alongside the repo
+    # Check if a packaged dist/Alfred/Alfred.exe exists alongside the repo
     base = Path(__file__).resolve().parent.parent
-    dist_exe = base / "dist" / "Alfred" / "Jerry.exe"
+    dist_exe = base / "dist" / "Alfred" / "Alfred.exe"
+    if not dist_exe.is_file():
+        dist_exe = base / "dist" / "Alfred" / "Jerry.exe"
     if dist_exe.is_file():
         return str(dist_exe), "--fullscreen", str(dist_exe.parent)
 
@@ -312,17 +314,44 @@ def load_launch_wake_config(config_path: Path) -> dict[str, Any]:
 
 
 def save_launch_wake_config(config_path: Path, updates: dict[str, Any]) -> dict[str, Any]:
+    """Atomically merge `updates` into launch_wake without ever wiping other keys."""
+    from memory import config_manager as _cm
+
+    config_path = Path(config_path)
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    data: dict[str, Any] = {}
-    if config_path.is_file():
-        try:
-            data = json.loads(config_path.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-    cur = default_launch_wake_config()
-    if isinstance(data.get("launch_wake"), dict):
-        cur.update(data["launch_wake"])
-    cur.update(updates)
-    data["launch_wake"] = cur
-    config_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    return cur
+    # Use the shared config lock & atomic writer when targeting the primary config file.
+    if config_path.resolve() == _cm.CONFIG_FILE.resolve():
+        result: dict[str, Any] = {}
+
+        def _mut(data: dict) -> None:
+            nonlocal result
+            cur = default_launch_wake_config()
+            if isinstance(data.get("launch_wake"), dict):
+                cur.update(data["launch_wake"])
+            cur.update(updates)
+            data["launch_wake"] = cur
+            result = dict(cur)
+
+        _cm.update_config(_mut)
+        return result
+
+    with _cm._CONFIG_LOCK:
+        data: dict[str, Any] = {}
+        if config_path.is_file():
+            try:
+                parsed = json.loads(config_path.read_text(encoding="utf-8"))
+                if not isinstance(parsed, dict):
+                    raise ValueError("Config root is not an object")
+                data = parsed
+            except Exception as e:
+                if config_path.stat().st_size > 2:
+                    raise RuntimeError(
+                        f"Refusing to overwrite unreadable {config_path.name}: {e}"
+                    ) from e
+        cur = default_launch_wake_config()
+        if isinstance(data.get("launch_wake"), dict):
+            cur.update(data["launch_wake"])
+        cur.update(updates)
+        data["launch_wake"] = cur
+        _cm._atomic_write_json(config_path, data, indent=2)
+        return dict(cur)

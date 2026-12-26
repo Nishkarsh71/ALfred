@@ -546,7 +546,7 @@ class HudCanvas(QWidget):
     def glance(self, dx: float, dy: float, hold: float = 1.1) -> None:
         """Ask the avatar to look somewhere for a moment (see HoloAvatar.glance)."""
         try:
-            self._win.hud.glance(dx, dy, hold)
+            self._avatar.glance(dx, dy, hold)
         except Exception:
             pass
 
@@ -2761,8 +2761,11 @@ class MemoryOverlay(_HudOverlay):
 
             for r in rows:
                 line = QHBoxLayout(); line.setSpacing(6)
-                txt = QLabel(f"<b>{r['key'].replace('_', ' ')}</b> "
-                             f"<span style='color:{C.TEXT_MED}'>— {r['value']}</span>")
+                import html as _html
+                safe_key = _html.escape(str(r['key']).replace('_', ' '))
+                safe_val = _html.escape(str(r['value']))
+                txt = QLabel(f"<b>{safe_key}</b> "
+                             f"<span style='color:{C.TEXT_MED}'>— {safe_val}</span>")
                 txt.setWordWrap(True)
                 txt.setFont(QFont("Courier New", 8))
                 txt.setStyleSheet(f"color: {C.TEXT}; background: transparent;")
@@ -3413,6 +3416,7 @@ class MainWindow(QMainWindow):
     _audio_caption_sig = pyqtSignal(object)                 # TranscriptSegment
     _audio_suggestion_sig = pyqtSignal(object)              # ReplySuggestion
     _cancel_focus_sig = pyqtSignal()                        # Cancel pending focus steal
+    _phone_connected_sig = pyqtSignal()                     # Thread-safe phone connected UI update
 
     def __init__(self, face_path: str, fixture_mode: bool = False):
         super().__init__()
@@ -3453,6 +3457,7 @@ class MainWindow(QMainWindow):
         self._force_quit = False
         self._cancel_focus_pending = False
         self._custom_wake_sig.connect(self._handle_custom_wake)
+        self._phone_connected_sig.connect(self._handle_phone_connected_ui)
         self._custom_wake_status_sig.connect(lambda _st: self._update_tray_tooltip())
         self._audio_caption_sig.connect(self._on_audio_caption_ui)
         self._audio_suggestion_sig.connect(self._on_audio_suggestion_ui)
@@ -4027,14 +4032,14 @@ class MainWindow(QMainWindow):
             if _os == "Windows":
                 pythonw  = python.parent / "pythonw.exe"
                 target   = str(pythonw if pythonw.exists() else python)
-                lnk      = str(desktop / "Alfredlnk")
+                lnk      = str(desktop / "Alfred.lnk")
                 icon_loc = str(ico_path) if ico_path.exists() else f"{target},0"
                 self._create_lnk_windows(lnk, target, str(script),
                                          str(script.parent), icon_loc)
 
             # ── macOS — proper .app bundle (no Terminal window) ───────────────
             elif _os == "Darwin":
-                app     = desktop / "Alfredapp"
+                app     = desktop / "Alfred.app"
                 mac_dir = app / "Contents" / "MacOS"
                 res_dir = app / "Contents" / "Resources"
                 mac_dir.mkdir(parents=True, exist_ok=True)
@@ -4098,7 +4103,7 @@ class MainWindow(QMainWindow):
                         png_path = ico_path  # fallback to .ico
 
                 icon_line = f"Icon={png_path}\n" if png_path.exists() else ""
-                desk = desktop / "Alfreddesktop"
+                desk = desktop / "Alfred.desktop"
                 desk.write_text(
                     "[Desktop Entry]\n"
                     "Name=Alfred\n"
@@ -5352,6 +5357,9 @@ class MainWindow(QMainWindow):
         self._file_hint.show()
 
     def notify_phone_connected(self) -> None:
+        self._phone_connected_sig.emit()
+
+    def _handle_phone_connected_ui(self) -> None:
         if self._remote_overlay and self._remote_overlay.isVisible():
             self._remote_overlay.mark_connected()
 
@@ -5868,10 +5876,17 @@ class MainWindow(QMainWindow):
     # ── Audio devices ────────────────────────────────────────────────────────
 
     def _open_audio_devices(self):
+        old = getattr(self, "_audio_device_overlay", None)
+        if old is not None:
+            try:
+                old.close()
+                old.deleteLater()
+            except Exception:
+                pass
         ov = AudioDeviceOverlay(parent=self.centralWidget())
         ov.picked.connect(self._on_audio_devices_applied)
         self._centre_overlay(ov)
-        self._audio_overlay = ov            # keep a reference so it isn't GC'd
+        self._audio_device_overlay = ov     # distinct from AudioSourcesOverlay (_audio_overlay)
 
     def _on_audio_devices_applied(self):
         self._log.append_log("SYS: Audio devices updated.")
@@ -6147,9 +6162,28 @@ class MainWindow(QMainWindow):
                 2500,
             )
             return
+        if self._audio_intel is not None:
+            try:
+                self._audio_intel.stop_all()
+            except Exception:
+                pass
+        if self._chrome_bridge is not None:
+            try:
+                self._chrome_bridge.stop()
+            except Exception:
+                pass
+        if self._smart_switcher is not None:
+            try:
+                self._smart_switcher.tracker.stop()
+            except Exception:
+                pass
         if self._wake_engine is not None:
             self._wake_engine.disable_immediately()
             self._wake_engine.clear_audio_buffer()
+        if hasattr(self, "_clock_tmr"):
+            self._clock_tmr.stop()
+        if hasattr(self, "_metric_tmr"):
+            self._metric_tmr.stop()
         if self.on_shutdown is not None:
             try:
                 self.on_shutdown()
@@ -6157,7 +6191,11 @@ class MainWindow(QMainWindow):
                 pass
         if self._tray is not None:
             self._tray.hide()
+            self._tray = None
         super().closeEvent(event)
+        app = QApplication.instance()
+        if app is not None and not self._fixture_mode:
+            app.quit()
 
     def _on_feedback_action(self, key: str):
         try:
@@ -6274,9 +6312,22 @@ class MainWindow(QMainWindow):
 
     def _on_clipboard_changed(self):
         try:
-            text = QApplication.clipboard().text().strip()
-            if len(text) >= 10:
-                self._clipboard_sig.emit(text)
+            # Respect Private Mode and suppress secret-like clipboard strings (API keys, JWTs, OTPs).
+            try:
+                from intelligence.engine import get_intelligence
+                _intel = get_intelligence()
+                if _intel.privacy.private_mode:
+                    return
+                text = QApplication.clipboard().text().strip()
+                if len(text) < 10:
+                    return
+                if _intel.privacy.detect_secret(text):
+                    return
+            except Exception:
+                text = QApplication.clipboard().text().strip()
+                if len(text) < 10:
+                    return
+            self._clipboard_sig.emit(text)
         except Exception:
             pass
 
@@ -6305,8 +6356,11 @@ class MainWindow(QMainWindow):
             self._drawer_btn.setChecked(False)
             self._quick_drawer.hide()
             return
-        for ov_attr in ("_customize_overlay", "_remote_overlay", "_intel_overlay",
-                        "_win_skills_overlay", "_wake_settings_overlay"):
+        for ov_attr in ("_customize_overlay", "_remote_overlay", "_intelligence_overlay",
+                        "_windows_skills_overlay", "_launch_wake_overlay",
+                        "_audio_overlay", "_audio_device_overlay", "_memory_overlay",
+                        "_plugin_manager_overlay", "_plugin_settings_overlay",
+                        "_confirm_overlay"):
             ov = getattr(self, ov_attr, None)
             if ov is not None and ov.isVisible():
                 ov.hide()

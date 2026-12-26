@@ -170,7 +170,14 @@ class WindowsSettingsManager:
             readback = self._audio_backend.get_volume(device_name)
             verified = (readback is not None and abs(int(readback) - target_pct) <= 1)
         else:
-            # Live Windows pycaw backend
+            # Live Windows pycaw backend (initialize COM safely on worker threads)
+            com_init = False
+            try:
+                import comtypes
+                comtypes.CoInitialize()
+                com_init = True
+            except Exception:
+                pass
             try:
                 from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
                 from comtypes import CLSCTX_ALL
@@ -186,6 +193,13 @@ class WindowsSettingsManager:
                 verified = abs(readback - target_pct) <= 2
             except Exception as e:
                 return ActionResult(ok=False, status="unavailable", message=f"Audio control unavailable: {e}")
+            finally:
+                if com_init:
+                    try:
+                        import comtypes
+                        comtypes.CoUninitialize()
+                    except Exception:
+                        pass
 
         cid = uuid.uuid4().hex[:14]
         status = "succeeded" if verified else "unverified"

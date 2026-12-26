@@ -428,10 +428,14 @@ def as_json(contents, tier: str = FAST, config=None,
     raw = text(contents, tier=tier, config=config, timeout_ms=timeout_ms, key=key)
     if not raw:
         return default
-    if "{" in raw and "}" in raw:
-        raw = raw[raw.find("{"): raw.rfind("}") + 1]
-    elif "[" in raw and "]" in raw:
-        raw = raw[raw.find("["): raw.rfind("]") + 1]
+    # Pick whichever JSON delimiter appears first so arrays of objects ([{...},{...}])
+    # aren't sliced into invalid fragments.
+    idx_obj = raw.find("{")
+    idx_arr = raw.find("[")
+    if idx_arr != -1 and (idx_obj == -1 or idx_arr < idx_obj) and "]" in raw:
+        raw = raw[idx_arr: raw.rfind("]") + 1]
+    elif idx_obj != -1 and "}" in raw:
+        raw = raw[idx_obj: raw.rfind("}") + 1]
     try:
         return json.loads(raw)
     except Exception as e:

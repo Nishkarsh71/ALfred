@@ -105,6 +105,9 @@ class WindowsSkillsManager:
         if _STOP_PHRASES.search(t):
             return self.cancel_active().model_dump()
 
+        # New user-initiated command clears any previous cancel state so tools don't stay locked.
+        self.reset_cancel()
+
         # Navigate-only settings commands
         m_set = re.search(r"(?i)\b(?:open|show|kholo)\s+(.+?)\s+settings?\b", t)
         if m_set:
@@ -113,9 +116,9 @@ class WindowsSkillsManager:
             self._log_event("settings_open", page, res.message, res.status)
             return res.model_dump()
 
-        # Volume control ("Set my USB headphones to 35%")
+        # Volume control ("Set my USB headphones to 35%") — never hijack brightness!
         m_vol = re.search(r"(?i)\bset\s+(?:my\s+)?(.+?)\s+(?:to\s+)?(\d{1,3})\s*%", t)
-        if m_vol:
+        if m_vol and not re.search(r"\b(?:brightness|screen|display|backlight)\b", m_vol.group(1), re.I):
             dev, pct = m_vol.group(1).strip(), int(m_vol.group(2))
             res = self.settings.set_volume_reversible(dev, pct)
             self._log_event("settings_change", dev, res.message, res.status)
@@ -132,7 +135,10 @@ class WindowsSkillsManager:
 
         # Environment / PATH failure diagnostics
         if re.search(r"(?i)\b(?:why\s+is\s+.+\s+failing|not\s+recognized|works?\s+outside\s+(?:the\s+)?ide|vs\s*code\s+mein\s+nahi)\b", t):
-            tool = "python" if "python" in low else ("java" if "java" in low else "node")
+            tool = next(
+                (tname for tname in ("python", "git", "java", "gradle", "flutter", "dotnet", "docker", "node", "npm") if tname in low),
+                "python",
+            )
             row = diagnose_tool(tool)
             return {"ok": True, "status": "succeeded", "message": row.recommended_fix or f"{tool}: {row.resolved_executable}", "diag": row.model_dump()}
 

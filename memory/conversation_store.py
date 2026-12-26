@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -18,25 +19,42 @@ from pathlib import Path
 from typing import Any
 
 
+def _get_base_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path(__file__).resolve().parent.parent
+
+
 def default_conversations_db_path() -> Path:
-    return Path(__file__).resolve().parent.parent / "storage" / "alfred_conversations.db"
+    return _get_base_dir() / "storage" / "alfred_conversations.db"
 
 
 class ConversationStore:
     """Thread-safe local SQLite archive for full ALFRED conversation transcripts."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(self, db_path: Path | None = None, privacy: Any = None) -> None:
         self.db_path = Path(db_path) if db_path is not None else default_conversations_db_path()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._session_id: str | None = None
         self._seq: int = 0
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._privacy = privacy
+        self._conn = sqlite3.connect(
+            str(self.db_path),
+            check_same_thread=False,
+            timeout=15.0,
+        )
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.execute("PRAGMA foreign_keys=ON;")
+            self._conn.execute("PRAGMA busy_timeout=15000;")
+            self._conn.execute("PRAGMA wal_autocheckpoint=200;")
             self._init_schema()
+
+    def set_privacy_manager(self, privacy: Any) -> None:
+        self._privacy = privacy
 
     def _init_schema(self) -> None:
         self._conn.executescript(
@@ -91,7 +109,20 @@ class ConversationStore:
         """Immediately persist a single conversation turn locally on disk."""
         text = (content or "").strip()
         if not text:
-            return self._session_id or ""
+            with self._lock:
+                return self._session_id or ""
+        # Respect Private Mode and redact obvious secrets if PrivacyManager is attached
+        if self._privacy is not None:
+            try:
+                if getattr(self._privacy, "private_mode", False):
+                    with self._lock:
+                        return self._session_id or ""
+                if hasattr(self._privacy, "detect_secret"):
+                    secret = self._privacy.detect_secret(text)
+                    if secret:
+                        text = f"[REDACTED {secret}]"
+            except Exception:
+                pass
         with self._lock:
             if self._session_id is None:
                 sid = f"{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
@@ -197,12 +228,14 @@ class ConversationStore:
             return [dict(r) for r in reversed(rows)]
 
     def search_conversations(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
-        q = f"%{(query or '').strip()}%"
+        raw = (query or "").strip()
+        escaped = raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        q = f"%{escaped}%"
         with self._lock:
             rows = self._conn.execute(
                 "SELECT t.session_id, t.seq, t.role, t.content, t.created_at, s.summary "
                 "FROM turns t JOIN sessions s ON t.session_id = s.session_id "
-                "WHERE t.content LIKE ? ORDER BY t.created_at DESC LIMIT ?",
+                "WHERE t.content LIKE ? ESCAPE '\\' ORDER BY t.created_at DESC LIMIT ?",
                 (q, max(1, int(limit))),
             ).fetchall()
             return [dict(r) for r in rows]
@@ -210,18 +243,35 @@ class ConversationStore:
     def export_all_json(self, out_path: Path) -> Path:
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        sessions = self.get_recent_sessions(limit=5000)
-        payload = []
-        for s in sessions:
-            s_copy = dict(s)
-            s_copy["turns"] = self.get_session_turns(s["session_id"])
-            payload.append(s_copy)
-        out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        with self._lock:
+            sessions = [dict(r) for r in self._conn.execute(
+                "SELECT session_id, started_at, ended_at, turn_count, summary, language, assistant "
+                "FROM sessions ORDER BY started_at DESC LIMIT 5000"
+            ).fetchall()]
+            turns_by_sid: dict[str, list[dict[str, Any]]] = {}
+            for r in self._conn.execute(
+                "SELECT session_id, seq, role, content, created_at, strategy, intent "
+                "FROM turns ORDER BY session_id, seq ASC"
+            ).fetchall():
+                d = dict(r)
+                sid = d.pop("session_id")
+                turns_by_sid.setdefault(sid, []).append(d)
+            payload = []
+            for s in sessions:
+                s["turns"] = turns_by_sid.get(s["session_id"], [])
+                payload.append(s)
+        tmp = out_path.with_suffix(out_path.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(out_path)
         return out_path
 
     def close(self) -> None:
         self.flush_and_close_session()
         with self._lock:
+            try:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            except Exception:
+                pass
             try:
                 self._conn.close()
             except Exception:

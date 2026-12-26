@@ -72,8 +72,9 @@ def main() -> None:
     _check_python()
 
     # requirements.txt filters OS-specific extras by itself via pip markers.
+    req_path = Path(__file__).resolve().parent / "requirements.txt"
     _run("Installing Python dependencies (OS-specific extras auto-filtered)…",
-         [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"])
+         [sys.executable, "-m", "pip", "install", "-r", str(req_path)])
 
     # Chromium covers Chrome/Edge/Opera/Brave/Vivaldi; Firefox for Firefox.
     # (Safari automation additionally needs: python -m playwright install webkit)

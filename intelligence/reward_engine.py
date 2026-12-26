@@ -142,22 +142,31 @@ class RewardEngine:
 
     def detect_chat_feedback(self, text: str) -> str | None:
         """Conservatively detect explicit praise/rejection in natural user text.
-        Never interprets silence, brevity, or topic changes as negative feedback."""
+        Never interprets questions, topic changes, silence, or task prompts as feedback."""
         t = (text or "").strip()
-        if not t or len(t.split()) < 2:
+        if not t or t.endswith("?"):
             return None
-        if _POSITIVE_CHAT_RE.search(t):
-            if "excellent" in t.casefold() or "perfect" in t.casefold():
-                return "excellent"
-            if "next time" in t.casefold():
-                return "repeat_similar_style"
-            return "explicit_approve"
+        words = t.split()
+        # Allow short 1-word explicit ratings ("perfect", "wrong", "awesome") while
+        # rejecting long task/content prompts that merely contain words like "reject" or "perfect".
+        low = t.casefold()
+        if len(words) > 10:
+            return None
+        if re.search(r"^(?:draft|write|send|search|find|open|explain|create|build|make|what|why|how|which)\b", low):
+            return None
+        # Check negative FIRST so "not excellent, that was wrong" is never praised.
         if _NEGATIVE_CHAT_RE.search(t):
-            if "lied" in t.casefold() or "not completed" in t.casefold():
+            if "lied" in low or "not completed" in low:
                 return "false_completion"
-            if "regenerate" in t.casefold() or "try again" in t.casefold():
+            if "regenerate" in low or "try again" in low:
                 return "regenerate"
             return "explicit_reject"
+        if _POSITIVE_CHAT_RE.search(t):
+            if "excellent" in low or "perfect" in low:
+                return "excellent"
+            if "next time" in low:
+                return "repeat_similar_style"
+            return "explicit_approve"
         return None
 
     def stats(self, user_id: str = "default") -> dict[str, Any]:

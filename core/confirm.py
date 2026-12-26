@@ -35,6 +35,7 @@ WHAT BELONGS HERE AND WHAT DOES NOT
 
 from __future__ import annotations
 
+import secrets
 import threading
 import time
 from dataclasses import dataclass
@@ -48,6 +49,7 @@ TIMEOUT_SECONDS = 90.0
 
 @dataclass
 class _Pending:
+    token:   str
     key:     str
     title:   str
     detail:  str
@@ -93,15 +95,23 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
         return (f"I cannot confirm '{title}' right now because the interface is "
                 f"not available, so I have not done it.")
 
+    token = secrets.token_hex(8)
+    prev_title = ""
     with _lock:
-        _pending = _Pending(key=key, title=title, detail=detail,
+        if _pending is not None:
+            prev_title = _pending.title
+        _pending = _Pending(token=token, key=key, title=title, detail=detail,
                             run=run, at=time.monotonic())
+
+    if prev_title:
+        _log(f"SYS: Replaced pending confirmation '{prev_title}' with '{title}' (cancelled previous)")
 
     try:
         _show_cb(title, detail)
     except Exception as e:
         with _lock:
-            _pending = None
+            if _pending is not None and _pending.token == token:
+                _pending = None
         return f"Could not ask for confirmation: {e}. Nothing was done."
 
     _log(f"SYS: Awaiting confirmation — {title}")
@@ -112,16 +122,30 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
     )
 
 
-def resolve(accepted: bool) -> None:
+def current_token() -> str:
+    """Return the active confirmation nonce, or '' if none is pending."""
+    with _lock:
+        if _pending is None or time.monotonic() - _pending.at > TIMEOUT_SECONDS:
+            return ""
+        return _pending.token
+
+
+def resolve(accepted: bool, token: str | None = None) -> None:
     """Called by the UI when the user presses CONFIRM or CANCEL.
 
-    Runs the stored callable on a worker thread — this is invoked from the Qt
-    thread, and shutting the machine down from inside a button handler would
-    freeze the interface on its way out."""
+    If `token` is provided and does not match the active confirmation nonce, the
+    stale click is rejected so an overwritten action can never execute by mistake.
+    Runs the stored callable on a worker thread."""
     global _pending
 
     with _lock:
-        p, _pending = _pending, None
+        if _pending is None:
+            p = None
+        elif token is not None and token != _pending.token:
+            _log(f"SYS: Ignored stale confirmation click for an earlier prompt.")
+            return
+        else:
+            p, _pending = _pending, None
 
     if _hide_cb:
         try:

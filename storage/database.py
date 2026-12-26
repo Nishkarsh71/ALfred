@@ -10,19 +10,31 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
 
-def _default_db_path() -> Path:
-    return Path(__file__).resolve().parent / "jerry_intelligence.db"
+def _get_base_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path(__file__).resolve().parent.parent
 
+
+def _default_db_path() -> Path:
+    return _get_base_dir() / "storage" / "jerry_intelligence.db"
+
+
+_SCHEMA_VERSION = 2
 
 _SCHEMA = """
 PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
 PRAGMA foreign_keys=ON;
+PRAGMA busy_timeout=15000;
+PRAGMA wal_autocheckpoint=200;
 
 CREATE TABLE IF NOT EXISTS settings (
     key        TEXT PRIMARY KEY,
@@ -202,18 +214,73 @@ class IntelligenceDB:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            self._conn.execute("PRAGMA foreign_keys=ON;")
+            self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.execute("PRAGMA busy_timeout=15000;")
+            self._conn.execute("PRAGMA wal_autocheckpoint=200;")
+            self._run_migrations()
             self._conn.commit()
+
+    def _run_migrations(self) -> None:
+        row = self._conn.execute("PRAGMA user_version;").fetchone()
+        ver = int(row[0]) if row else 0
+        if ver < 2:
+            self._conn.executescript(
+                """
+                CREATE INDEX IF NOT EXISTS idx_memories_lookup
+                    ON memories(user_id, project_id, category, memory_key);
+                CREATE INDEX IF NOT EXISTS idx_memories_active
+                    ON memories(user_id, superseded_by, expires_at);
+                CREATE INDEX IF NOT EXISTS idx_rewards_stats
+                    ON rewards(user_id, reversed, created_at);
+                CREATE INDEX IF NOT EXISTS idx_corr_active
+                    ON corrections(user_id, status, scope);
+                CREATE INDEX IF NOT EXISTS idx_policy_active
+                    ON policy_versions(is_active, created_at);
+                CREATE INDEX IF NOT EXISTS idx_autonomy_ts
+                    ON autonomy_audit(created_at);
+                """
+            )
+            self._conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION};")
+
+    def run_in_lock(self, fn):
+        """Execute a callable receiving the sqlite3.Connection under the DB lock."""
+        with self._lock:
+            try:
+                res = fn(self._conn)
+                self._conn.commit()
+                return res
+            except Exception:
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                raise
 
     def execute(self, sql: str, params: tuple | list = ()) -> sqlite3.Cursor:
         with self._lock:
-            cur = self._conn.execute(sql, params)
-            self._conn.commit()
-            return cur
+            try:
+                cur = self._conn.execute(sql, params)
+                self._conn.commit()
+                return cur
+            except Exception:
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                raise
 
     def executemany(self, sql: str, seq: list[tuple]) -> None:
         with self._lock:
-            self._conn.executemany(sql, seq)
-            self._conn.commit()
+            try:
+                self._conn.executemany(sql, seq)
+                self._conn.commit()
+            except Exception:
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                raise
 
     def query_all(self, sql: str, params: tuple | list = ()) -> list[dict[str, Any]]:
         with self._lock:
@@ -249,13 +316,33 @@ class IntelligenceDB:
         }
         if table not in allowed:
             raise ValueError(f"Unsupported table: {table}")
+        if table == "memories":
+            if user_id:
+                self.execute("DELETE FROM memory_vectors WHERE user_id = ?", (user_id,))
+            else:
+                self.execute("DELETE FROM memory_vectors")
         if user_id and table not in ("policy_versions", "action_stats"):
             self.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
         else:
             self.execute(f"DELETE FROM {table}")
 
+    def checkpoint(self) -> None:
+        with self._lock:
+            try:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            except Exception:
+                pass
+
     def close(self) -> None:
         with self._lock:
+            try:
+                self._conn.execute("PRAGMA optimize;")
+            except Exception:
+                pass
+            try:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            except Exception:
+                pass
             try:
                 self._conn.close()
             except Exception:

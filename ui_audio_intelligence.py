@@ -262,6 +262,7 @@ class AudioSourcesOverlay(QWidget):
         root.addWidget(self._lbl("SESSION CONTEXT  (RAM-only, 90s rolling window — cleared on Stop / Lock / Quit)"))
         self._ctx_box = QPlainTextEdit()
         self._ctx_box.setReadOnly(True)
+        self._ctx_box.setMaximumBlockCount(400)
         self._ctx_box.setPlaceholderText("Live captions appear here when an authorized session is active...")
         self._ctx_box.setStyleSheet(self._text_ss())
         root.addWidget(self._ctx_box, 1)

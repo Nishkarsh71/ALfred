@@ -106,7 +106,9 @@ class PromptOptimizer:
 
         ctx_block = ""
         if short_term_summary:
-            ctx_block = f"\n[ACTIVE CONTEXT]\n{self.privacy.sanitize_untrusted(short_term_summary[:650])}\n"
+            # Keep the TAIL (most recent turns) instead of chopping off the latest context.
+            recent_ctx = short_term_summary[-650:] if len(short_term_summary) > 650 else short_term_summary
+            ctx_block = f"\n[ACTIVE CONTEXT]\n{self.privacy.sanitize_untrusted(recent_ctx)}\n"
 
         mem_block = ""
         if memories:
@@ -133,7 +135,7 @@ class PromptOptimizer:
         if profile:
             comp = profile.get("confirmed", {}).get("company")
             if comp:
-                style_bits.append(f"Company: {comp}")
+                style_bits.append(f"Company: {self.privacy.sanitize_untrusted(str(comp))}")
             pref_styles = profile.get("inferred", {}).get("communication_style", {})
             if pref_styles and not explicit_override:
                 style_bits.append(

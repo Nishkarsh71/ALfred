@@ -69,7 +69,12 @@ class AdaptiveIntelligence:
 
         if migrate_legacy and _DEFAULT_LEGACY_MEMORY.is_file():
             try:
-                self.memory.migrate_legacy_json(_DEFAULT_LEGACY_MEMORY, user_id=self.user_id)
+                # Run legacy JSON -> SQLite import ONCE so deleted/edited SQLite
+                # memories are never resurrected or overwritten on restart.
+                already = bool(self.db.get_setting("legacy_json_migrated_v1", False))
+                if not already:
+                    self.memory.migrate_legacy_json(_DEFAULT_LEGACY_MEMORY, user_id=self.user_id)
+                    self.db.set_setting("legacy_json_migrated_v1", True)
             except Exception:
                 pass
 
@@ -129,13 +134,15 @@ class AdaptiveIntelligence:
                 )
 
         # 3. Check conservative natural-language praise/rejection on prior turn
-        chat_fb = self.rewards.detect_chat_feedback(raw_text)
-        if chat_fb and self.memory.short_term.last_interaction_id and self.privacy.can_learn():
-            self.give_feedback(
-                chat_fb, interaction_id=self.memory.short_term.last_interaction_id,
-                user_id=uid,
-                source_key=f"chat_fb:{self.memory.short_term.last_interaction_id}:{chat_fb}",
-            )
+        # (Skip if already handled as a correction so one message never double-penalizes!)
+        if not corr_info:
+            chat_fb = self.rewards.detect_chat_feedback(raw_text)
+            if chat_fb and self.memory.short_term.last_interaction_id and self.privacy.can_learn():
+                self.give_feedback(
+                    chat_fb, interaction_id=self.memory.short_term.last_interaction_id,
+                    user_id=uid,
+                    source_key=f"chat_fb:{self.memory.short_term.last_interaction_id}:{chat_fb}",
+                )
 
         # 4. Short-term reference resolution (follow-ups like "make it shorter")
         ref_ctx = self.memory.short_term.resolve_reference(raw_text)
@@ -282,9 +289,11 @@ class AdaptiveIntelligence:
                 )
             iid = self.memory.short_term.last_interaction_id
             if iid and self.privacy.can_learn() and not ver["pending_confirmation"]:
+                # Tool verification is an automated IMPLICIT signal, not an explicit user rating.
                 ev = "task_verified" if ver["ok"] else "incorrect_tool"
                 self.give_feedback(
                     ev, interaction_id=iid, user_id=uid,
+                    signal_type="implicit",
                     source_key=f"tool:{iid}:{tool_name}:{int(ver['ok'])}",
                 )
         return ver

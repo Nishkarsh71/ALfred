@@ -1,28 +1,8 @@
 import platform as _platform
 import subprocess as _subprocess
-
-# ── Nuclear: force CREATE_NO_WINDOW on EVERY subprocess call on Windows ───────
-# This patches Popen itself, so no per-file flag is needed anywhere.
-if _platform.system() == "Windows":
-    _OrigPopen = _subprocess.Popen
-
-    class _Popen(_OrigPopen):
-        def __init__(self, args, **kw):
-            kw["creationflags"] = kw.get("creationflags", 0) | _subprocess.CREATE_NO_WINDOW
-            kw.pop("startupinfo", None)   # drop any stale/shared STARTUPINFO
-            super().__init__(args, **                       kw)
-
-    _subprocess.Popen = _Popen
-
-
-# ── Console must survive non-UTF-8 code pages ────────────────────────────────
-# Every status line in this file carries an emoji, and on a legacy Windows
-# console the active code page is the system one — cp1254 in Turkey, cp1251 in
-# Russia, cp932 in Japan. Printing an emoji there raises UnicodeEncodeError, and
-# because most of these prints sit inside the receive loop it takes the session
-# down on startup. Reconfiguring to UTF-8 with a replacement fallback costs
-# nothing and makes the app launch the same way in every locale.
 import sys as _sys
+
+# Console must survive non-UTF-8 code pages (emoji status lines).
 
 for _stream in ("stdout", "stderr"):
     try:
@@ -574,7 +554,7 @@ def _keep_context_of(exc: BaseException) -> bool:
 class JerryLive:
     def __init__(self, ui: JerryUI):
         self.ui             = ui
-        self._asst_name     = "JARVI    S"   # updated each session from config
+        self._asst_name     = "Alfred"       # updated each session from config
         self.session              = None
         self.audio_in_queue       = None
         self.out_queue            = None
@@ -649,7 +629,11 @@ class JerryLive:
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
-        self._passive_observation_only = True   # stay silent unless explicitly addressed as "ALFRED"
+        try:
+            from memory.config_manager import get_passive_observation_only as _gpoo
+            self._passive_observation_only = _gpoo()
+        except Exception:
+            self._passive_observation_only = False
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
@@ -662,6 +646,14 @@ class JerryLive:
         except Exception as _cs_e:
             print(f"[Memory] Local conversation store unavailable: {_cs_e}")
             self._conv_store = None
+        # Attach PrivacyManager to both ConversationStore and legacy memory_manager
+        try:
+            from memory import memory_manager as _mm
+            _mm.set_privacy_manager(self._intel.privacy)
+            if self._conv_store is not None:
+                self._conv_store.set_privacy_manager(self._intel.privacy)
+        except Exception:
+            pass
         atexit.register(self.flush_on_shutdown)
         try:
             self.ui.on_shutdown = self.flush_on_shutdown
@@ -1331,30 +1323,36 @@ class JerryLive:
                 else:
                     self._vision_busy      = True
                     self._vision_last_time = _now
-                    angle     = args.get("angle", "screen").lower()
-                    user_text = args.get("text", "What do you see?")
-                    if angle == "camera":
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
-                        self.ui.start_camera_stream()
-                        self._vision_cam_active = True
-                        print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
-                        _stall = "camera"
-                    else:
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
-                        print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
-                        _stall = "screen"
-                    self._pending_vision = (img_b, mime_t, user_text, angle)
-                    # The image is attached to this same exchange, so there is
-                    # nothing to stall for and nothing to announce. Asking for an
-                    # acknowledgement here is what produced two spoken answers —
-                    # the model filled that turn by answering the question from
-                    # imagination, then answered it again once it could see.
-                    result = (
-                        f"[VISION_ACTIVE] {_stall.capitalize()} captured and attached to this "
-                        f"same exchange. Do not acknowledge and do not answer yet — the image "
-                        f"is arriving with this result. Reply once, from what you actually see "
-                        f"in it."
-                    )
+                    angle     = str(args.get("angle") or "screen").lower()
+                    user_text = str(args.get("text") or "What do you see?")
+                    try:
+                        if angle == "camera":
+                            img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
+                            self.ui.start_camera_stream()
+                            self._vision_cam_active = True
+                            print(f"[Vision] Camera: {len(img_b):,} bytes")
+                            _stall = "camera"
+                        else:
+                            img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
+                            print(f"[Vision] Screen: {len(img_b):,} bytes")
+                            _stall = "screen"
+                        self._pending_vision = (img_b, mime_t, user_text, angle)
+                        result = (
+                            f"[VISION_ACTIVE] {_stall.capitalize()} captured and attached to this "
+                            f"same exchange. Do not acknowledge and do not answer yet — the image "
+                            f"is arriving with this result. Reply once, from what you actually see "
+                            f"in it."
+                        )
+                    except Exception as _ve:
+                        self._vision_busy = False
+                        self._pending_vision = None
+                        if self._vision_cam_active:
+                            try:
+                                self.ui.stop_camera_stream()
+                            except Exception:
+                                pass
+                            self._vision_cam_active = False
+                        result = f"Could not capture {angle}: {_ve}"
 
             elif name == "close_camera":
                 self.ui.stop_camera_stream()
@@ -1380,7 +1378,6 @@ class JerryLive:
             elif name == "shutdown_jerry":
                 self.ui.write_log("SYS: Shutdown requested.")
                 async def _do_shutdown():
-                    await self._save_session_summary()
                     if self.session:
                         try:
                             await self.session.send_client_content(
@@ -1390,9 +1387,36 @@ class JerryLive:
                         except Exception:
                             pass
                     await asyncio.sleep(1.5)
-                    import os as _os
-                    _os._exit(0)
-                asyncio.create_task(_do_shutdown())
+                    try:
+                        await asyncio.wait_for(self._save_session_summary(), timeout=8.0)
+                    except Exception:
+                        pass
+                    try:
+                        self.flush_on_shutdown()
+                    except Exception:
+                        pass
+                    try:
+                        if self._intel is not None:
+                            self._intel.close()
+                    except Exception:
+                        pass
+                    try:
+                        if self._conv_store is not None:
+                            self._conv_store.close()
+                    except Exception:
+                        pass
+                    try:
+                        from PyQt6.QtCore import QMetaObject, Qt
+                        QMetaObject.invokeMethod(
+                            self.ui._win, "quit_completely", Qt.ConnectionType.QueuedConnection
+                        )
+                    except Exception:
+                        import os as _os
+                        _os._exit(0)
+                self._bg_tasks = getattr(self, "_bg_tasks", set())
+                _t = asyncio.create_task(_do_shutdown())
+                self._bg_tasks.add(_t)
+                _t.add_done_callback(self._bg_tasks.discard)
 
             elif self._action_registry.has(name):
                 # file_processor: fall back to the currently-uploaded file when none is given
@@ -1543,10 +1567,16 @@ class JerryLive:
 
             if not self.ui.muted and not self._phone_active:
                 data = indata.tobytes()
-                loop.call_soon_threadsafe(
-                    self.out_queue.put_nowait,
-                    {"data": data, "mime_type": "audio/pcm"}
-                )
+                def _enqueue_pcm(d=data):
+                    try:
+                        if self.out_queue is not None:
+                            self.out_queue.put_nowait({"data": d, "mime_type": "audio/pcm"})
+                    except asyncio.QueueFull:
+                        pass
+                try:
+                    loop.call_soon_threadsafe(_enqueue_pcm)
+                except RuntimeError:
+                    pass
                 # Feed the live mic level to the HUD so the waveform reacts to
                 # the user's actual voice while listening. Purely cosmetic — any
                 # failure here must never disturb the mic.
@@ -2531,15 +2561,16 @@ class JerryLive:
                     )
                     continue
 
-                # Invalid API key — stop hammering the API, prompt re-configuration
-                if "API key not valid" in err_str or "1007" in err_str:
+                # Invalid API key — only trigger reconfig for explicit key errors
+                # (do NOT treat every WebSocket 1007 payload error as an invalid key!).
+                if "API key not valid" in err_str or "API_KEY_INVALID" in err_str:
                     self.ui.write_log("ERR: API key invalid — please re-enter your key.")
                     self.ui.set_state("SLEEPING")
                     self.ui.prompt_reconfig()
                     while not self.ui._win._ready:
                         await asyncio.sleep(1)
                     print("[ALFRED] New API key saved — reconnecting...")
-                    _conn_backoff = 3
+                    self._conn_backoff = 3
                     continue
 
                 # Network / timeout errors — log clearly and back off
@@ -2558,10 +2589,19 @@ class JerryLive:
                     self._conn_backoff = 3
             finally:
                 self.session = None
-                # Always flush full conversation + RL policy locally (even < 3 turns!)
-                self.flush_on_shutdown()
-                if len(self._session_log) >= 2:
-                    asyncio.create_task(self._save_session_summary())
+                # Save RL policy checkpoint on reconnect without closing the conversation store
+                # (closing & finalizing summaries happens cleanly in flush_on_shutdown() at exit).
+                try:
+                    if getattr(self, "_intel", None) is not None and hasattr(self._intel, "policy"):
+                        self._intel.policy.save_snapshot(note="reconnect_checkpoint")
+                except Exception:
+                    pass
+                try:
+                    if getattr(self, "_conv_store", None) is not None and hasattr(self._conv_store, "db_path"):
+                        with self._conv_store._lock:
+                            self._conv_store._conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+                except Exception:
+                    pass
 
             self.set_speaking(False)
             self.ui.set_state("SLEEPING")

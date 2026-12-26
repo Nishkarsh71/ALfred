@@ -63,15 +63,23 @@ def _get_api_key() -> str:
 
 
 def _open_url(url: str) -> None:
+    import webbrowser
+    from urllib.parse import urlparse
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https"):
+        print(f"[YouTube] Blocked non-HTTP URL: {url}")
+        return
     try:
-        if is_mac():
+        if is_windows():
+            os.startfile(url)
+        elif is_mac():
             subprocess.Popen(["open", url])
         elif is_linux():
             subprocess.Popen(["xdg-open", url])
         else:
-            subprocess.Popen(["cmd", "/c", "start", "", url], shell=False)
+            webbrowser.open(url)
     except Exception as e:
-        print(f"[YouTube] ⚠️ open_url failed: {e}")
+        print(f"[YouTube] open_url failed: {e}")
 
 def _scrape_first_video_url(query: str) -> str | None:
 
@@ -113,40 +121,59 @@ def _extract_video_id(url: str) -> str | None:
 
 
 def _is_valid_youtube_url(url: str) -> bool:
-    return bool(re.search(r"(youtube\.com|youtu\.be)", url or ""))
+    from urllib.parse import urlparse
+    try:
+        host = (urlparse((url or "").strip()).hostname or "").lower()
+    except Exception:
+        return False
+    return host in ("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com")
 
 
 def _ask_for_url(prompt_text: str = "YouTube video URL:") -> str | None:
-    try:
-        import tkinter as tk
-        from tkinter import simpledialog
-
-        root = tk._default_root
-        if root is None:
-            root = tk.Tk()
-            root.withdraw()
-
-        url = simpledialog.askstring("Alfred", prompt_text, parent=root)
-        return url.strip() if url else None
-    except Exception as e:
-        print(f"[YouTube] ⚠️ URL dialog failed: {e}")
-        return None
+    # Never spawn tkinter dialogs from a PyQt6 worker thread (hang/crash risk).
+    return None
 
 
 def _get_transcript(video_id: str) -> str | None:
     if not _TRANSCRIPT_OK:
         return None
+    lang_priority = ["en", "hi", "de", "fr", "es", "it", "pt", "ru", "ja", "ko", "ar", "zh", "tr"]
     try:
+        # youtube-transcript-api >= 1.x API (instance methods)
+        if hasattr(YouTubeTranscriptApi, "fetch") or not hasattr(YouTubeTranscriptApi, "list_transcripts"):
+            api = YouTubeTranscriptApi()
+            t_list = api.list(video_id)
+            transcript = None
+            try:
+                transcript = t_list.find_manually_created_transcript(lang_priority)
+            except Exception:
+                pass
+            if transcript is None:
+                try:
+                    transcript = t_list.find_generated_transcript(lang_priority)
+                except Exception:
+                    for t in t_list:
+                        transcript = t
+                        break
+            if transcript is None:
+                return None
+            fetched = transcript.fetch()
+            parts = []
+            for entry in fetched:
+                txt = getattr(entry, "text", None)
+                if txt is None and isinstance(entry, dict):
+                    txt = entry.get("text", "")
+                if txt:
+                    parts.append(str(txt))
+            return " ".join(parts) if parts else None
+
+        # Legacy 0.x API fallback
         transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
-        transcript      = None
-
-        lang_priority = ["en", "tr", "de", "fr", "es", "it", "pt", "ru", "ja", "ko", "ar", "zh"]
-
+        transcript = None
         try:
             transcript = transcript_list.find_manually_created_transcript(lang_priority)
         except Exception:
             pass
-
         if transcript is None:
             try:
                 transcript = transcript_list.find_generated_transcript(lang_priority)
@@ -154,15 +181,12 @@ def _get_transcript(video_id: str) -> str | None:
                 for t in transcript_list:
                     transcript = t
                     break
-
         if transcript is None:
             return None
-
         fetched = transcript.fetch()
         return " ".join(entry["text"] for entry in fetched)
-
     except Exception as e:
-        print(f"[YouTube] ⚠️ Transcript fetch failed: {e}")
+        print(f"[YouTube] Transcript fetch failed: {e}")
         return None
 
 
@@ -312,9 +336,9 @@ def _handle_summarize(parameters: dict, player, speak) -> str:
     if not _TRANSCRIPT_OK:
         return "youtube-transcript-api is not installed. Run: pip install youtube-transcript-api"
 
-    url = _ask_for_url("Please paste the YouTube video URL:")
+    url = str((parameters or {}).get("url") or "").strip() or _ask_for_url("Please paste the YouTube video URL:")
     if not url:
-        return "No URL provided, sir. Summary cancelled."
+        return "Please provide a YouTube video URL to summarize."
     if not _is_valid_youtube_url(url):
         return "That doesn't appear to be a valid YouTube URL, sir."
 

@@ -1,3 +1,5 @@
+import os
+import shutil
 import subprocess
 import sys
 import json
@@ -227,7 +229,9 @@ Code for {file_path}:"""
         response = model.generate_content(prompt)
         code = _strip_fences(response.text)
 
-        full_path = project_dir / file_path
+        full_path = (project_dir / file_path).resolve()
+        if not full_path.is_relative_to(project_dir.resolve()):
+            raise ValueError(f"Refusing to write outside project directory: {file_path}")
         full_path.parent.mkdir(parents=True, exist_ok=True)
         full_path.write_text(code, encoding="utf-8")
 
@@ -276,30 +280,38 @@ def _install_dependencies(dependencies: list[str], project_dir: Path) -> str:
 
 def _open_vscode(project_dir: Path) -> bool:
     vscode_candidates = [
-        "code",
-        rf"C:\Users\{Path.home().name}\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd",
+        shutil.which("code"),
+        str(Path.home() / "AppData" / "Local" / "Programs" / "Microsoft VS Code" / "bin" / "code.cmd"),
         r"C:\Program Files\Microsoft VS Code\bin\code.cmd",
     ]
     for cmd in vscode_candidates:
+        if not cmd:
+            continue
+        p = Path(cmd)
+        if not p.exists():
+            continue
         try:
             subprocess.Popen(
-                [cmd, str(project_dir)],
-                shell=True,
+                [str(p), str(project_dir)],
+                shell=False,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
+                stderr=subprocess.DEVNULL,
             )
-            time.sleep(1.5)
-            print(f"[DevAgent] 💻 VSCode opened: {project_dir}")
+            time.sleep(1.0)
+            print(f"[DevAgent] VSCode opened: {project_dir}")
             return True
         except Exception:
             continue
     return False
 
 def _run_project(run_command: str, project_dir: Path, timeout: int = 30) -> str:
-    print(f"[DevAgent] 🚀 Running: {run_command}")
+    import shlex
+    print(f"[DevAgent] Running: {run_command}")
     try:
-        parts = run_command.split()
-        if parts[0].lower() == "python":
+        parts = shlex.split(run_command or "", posix=(os.name != "nt"))
+        if not parts:
+            return "ERROR: Empty run command."
+        if parts[0].lower() in ("python", "python3"):
             parts[0] = sys.executable
 
         result = subprocess.run(
@@ -425,7 +437,10 @@ Fixed code for {fix_path}:"""
             response = model.generate_content(prompt)
             fixed = _strip_fences(response.text)
 
-            full_path = project_dir / fix_path
+            full_path = (project_dir / fix_path).resolve()
+            if not full_path.is_relative_to(project_dir.resolve()):
+                print(f"[DevAgent] Skipped unsafe fix path: {fix_path}")
+                continue
             full_path.parent.mkdir(parents=True, exist_ok=True)
             full_path.write_text(fixed, encoding="utf-8")
 

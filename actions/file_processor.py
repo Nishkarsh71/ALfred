@@ -95,6 +95,18 @@ def _output_path(src: Path, suffix: str, new_ext: str = None) -> Path:
     return src.parent / name
 
 
+def _process_xml(path: Path, action: str, params: dict, speak=None) -> str:
+    try:
+        tree = ET.parse(path)
+        root = tree.getroot()
+        tags = sorted({elem.tag for elem in root.iter()})
+        if action in ("validate", "info"):
+            return f"Valid XML. Root: <{root.tag}>, {len(list(root.iter()))} elements, tags: {', '.join(tags[:20])}"
+        return _process_text_doc(path, "text", action or "analyze", params, speak)
+    except ET.ParseError as e:
+        return f"Invalid XML: {e}"
+
+
 def _process_design(path: Path, action: str, params: dict, speak=None) -> str:
     action = action or "info"
     if action not in ("info", "analyze", "summarize"):
@@ -177,7 +189,7 @@ def _process_design(path: Path, action: str, params: dict, speak=None) -> str:
                 chunk_type = int.from_bytes(data[16:20], "little")
                 if version != 2 or total_length != len(data) or chunk_type != 0x4E4F534A:
                     return "GLB validation failed: invalid version, length, or JSON chunk."
-                model = json.loads(data[20:20 + chunk_length].decode("utf-8").rstrip(" \\x00"))
+                model = json.loads(data[20:20 + chunk_length].decode("utf-8").rstrip(" \x00"))
             return (f"{ext[1:].upper()} scene: meshes={len(model.get('meshes', []))}, "
                     f"nodes={len(model.get('nodes', []))}, materials={len(model.get('materials', []))}, "
                     f"scenes={len(model.get('scenes', []))}.")
@@ -411,9 +423,8 @@ def _process_text_doc(path: Path, file_type: str, action: str,
     }
 
     if action not in prompt_map:
-
-        action  = "custom"
-        instruction = action
+        prompt_map["custom"] = f"{action}\n\n{content[:40000]}"
+        action = "custom"
 
     try:
         model    = _gemini_client()
@@ -439,7 +450,7 @@ def _process_data(path: Path, file_type: str, action: str,
 
     try:
         if file_type == "csv":
-            df = pd.read_csv(path, encoding="utf-8", errors="replace")
+            df = pd.read_csv(path, encoding="utf-8", encoding_errors="replace")
         else:
             df = pd.read_excel(path)
     except Exception as e:
@@ -653,9 +664,10 @@ def _process_audio(path: Path, action: str, params: dict, speak=None) -> str:
                 "ogg": "audio/ogg", "m4a": "audio/mp4",
                 "aac": "audio/aac", "flac": "audio/flac",
             }.get(path.suffix.lstrip(".").lower(), "audio/mpeg")
+            from google.genai import types as _gtypes
             response = model.generate_content([
                 "Transcribe all speech in this audio file accurately.",
-                {"mime_type": mime, "data": content}
+                _gtypes.Part.from_bytes(data=content, mime_type=mime),
             ])
             result = response.text.strip()
             if params.get("save", True):
@@ -1043,7 +1055,7 @@ def _process_pptx(path: Path, action: str, params: dict, speak=None) -> str:
     return f"Unknown PPTX action: '{action}'. Try: summarize, extract_text, analyze"
 
 def file_processor(parameters: dict, player=None, speak=None) -> str:
-    file_path_str = parameters.get("file_path", "").strip()
+    file_path_str = str(parameters.get("file_path") or "").strip() if isinstance(parameters, dict) else ""
     if not file_path_str:
         return "No file path provided."
 
@@ -1081,7 +1093,7 @@ def file_processor(parameters: dict, player=None, speak=None) -> str:
         "csv":     lambda p, a, pm, s: _process_data(p, "csv",   a, pm, s),
         "excel":   lambda p, a, pm, s: _process_data(p, "excel", a, pm, s),
         "json":    _process_json,
-        "xml":     lambda p, a, pm, s: _process_json(p, a, pm, s),  
+        "xml":     _process_xml,  
         "code":    _process_code,
         "audio":   _process_audio,
         "video":   _process_video,

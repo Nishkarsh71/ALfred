@@ -422,6 +422,12 @@ class AudioIntelligenceEngine:
                 }
 
         self.stop_all()  # Guarantee single active playback capture path
+        # Ensure previous worker threads have exited before clearing _worker_stop.
+        for _th in (self._loopback_thread, self._asr_thread):
+            if _th is not None and _th.is_alive() and _th is not threading.current_thread():
+                _th.join(timeout=1.5)
+        self._loopback_thread = None
+        self._asr_thread = None
 
         with self._lock:
             self.mode = mode
@@ -614,7 +620,12 @@ class AudioIntelligenceEngine:
                 if lvl > 0.005:
                     self._last_signal_ts = time.monotonic()
 
-            if not is_likely_speech_band(samples, TARGET_SR):
+            in_speech = is_likely_speech_band(samples, TARGET_SR)
+            if in_speech:
+                self._speech_hang = 8  # feed trailing silence frames so Vosk finalizes utterances
+            elif getattr(self, "_speech_hang", 0) > 0:
+                self._speech_hang -= 1
+            else:
                 continue
 
             rec = self._vosk_rec

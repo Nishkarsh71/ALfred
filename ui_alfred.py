@@ -158,7 +158,7 @@ class _ActivityRow(QWidget):
 def _classify_log(text: str) -> tuple[str, str, str]:
     """Map an incoming log line to (icon_kind, icon_color, text_color)."""
     tl = (text or "").lower()
-    if "online" in tl or "initialised" in tl or "initialized" in tl and "sys:" in tl:
+    if ("online" in tl or "initialised" in tl or "initialized" in tl) and "sys:" in tl:
         return "power", Theme.BRASS, Theme.TEXT_BODY
     if "monitor" in tl:
         return "pulse", Theme.BRASS, Theme.TEXT_BODY

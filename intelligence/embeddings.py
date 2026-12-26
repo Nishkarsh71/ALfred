@@ -29,12 +29,12 @@ _MODEL_NAME = "alfred-local-hybrid-v1"
 _CONCEPT_CLUSTERS: dict[str, tuple[str, ...]] = {
     "concept_product": (
         "product", "application", "app", "software", "platform", "tool",
-        "built", "developed", "created", "launched", "startup", "venture",
-        "introduction", "overview", "about", "pitch", "utpad",
+        "built", "develop", "developed", "creat", "created", "launch", "launched",
+        "startup", "venture", "pitch", "utpad",
     ),
     "concept_company": (
         "company", "organization", "org", "firm", "corp", "corporation",
-        "pvt", "ltd", "technologies", "business", "enterprise", "brand",
+        "pvt", "ltd", "technology", "technologies", "business", "enterprise", "brand",
         "owner", "founder", "dimisi", "team",
     ),
     "concept_email": (
@@ -56,21 +56,21 @@ _CONCEPT_CLUSTERS: dict[str, tuple[str, ...]] = {
         "agreement", "resume", "sheet", "excel",
     ),
     "concept_code": (
-        "code", "coding", "python", "javascript", "typescript", "bug",
+        "code", "cod", "coding", "python", "javascript", "typescript", "bug",
         "error", "fix", "debug", "function", "class", "script", "api",
         "program", "test", "git", "build", "compile",
     ),
     "concept_style": (
         "tone", "style", "formal", "casual", "friendly", "polite",
-        "bullet", "table", "format", "heading", "language", "hindi",
+        "bullet", "table", "format", "head", "heading", "language", "hindi",
         "english", "hinglish",
     ),
     "concept_memory": (
-        "remember", "prefer", "preference", "always", "never", "default",
+        "remember", "prefer", "preference", "alway", "always", "never", "default",
         "favorite", "favourite", "like", "dislike", "habit", "yaad",
     ),
     "concept_schedule": (
-        "remind", "reminder", "alarm", "schedule", "meeting", "calendar",
+        "remind", "reminder", "alarm", "schedule", "meet", "meeting", "calendar",
         "tomorrow", "kal", "today", "aaj", "time", "date", "deadline",
     ),
 }
